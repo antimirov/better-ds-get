@@ -101,6 +101,45 @@ public class DownloadStation {
         }
     }
 
+    /**
+     * Returns the configured global BT max seeding ratio percentage (e.g. 150 for 150%),
+     * 0 if seeding ratio limit is disabled/unlimited, or -1 if unavailable.
+     */
+    public int getMaxSeedingRatio() throws SynologyError, NetworkError {
+        if (client.isApiSupported("SYNO.DownloadStation2.Settings.BT", 1)) {
+            JSONObject res = client.request("SYNO.DownloadStation2.Settings.BT", "get", 1, Collections.emptyMap());
+            int parsed = parseMaxSeedingRatio(res);
+            if (parsed >= 0) {
+                return parsed;
+            }
+        }
+        JSONObject legacy = client.request("SYNO.DownloadStation.Info", "getconfig", 1, Collections.emptyMap());
+        return parseMaxSeedingRatio(legacy);
+    }
+
+    private static int parseMaxSeedingRatio(JSONObject obj) {
+        if (obj == null) return -1;
+        if (obj.has("is_seeding_ratio_enabled") && !obj.optBoolean("is_seeding_ratio_enabled", true)) {
+            return 0;
+        }
+        String[] keys = {
+                "seeding_ratio",
+                "max_seeding_ratio",
+                "bt_seeding_ratio",
+                "bt_max_seeding_ratio",
+                "share_ratio"
+        };
+        for (String key : keys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                int val = obj.optInt(key, -1);
+                if (val >= 0) {
+                    return val;
+                }
+            }
+        }
+        return -1;
+    }
+
     public List<FolderEntry> listFolders(String folderPath) throws SynologyError, NetworkError {
         List<FolderEntry> entries = new ArrayList<>();
         if (folderPath == null || folderPath.isEmpty()) {
