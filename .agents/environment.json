@@ -1,0 +1,3 @@
+{
+  "install": "cd native-android && ./gradlew --no-daemon --max-workers=1 -Dorg.gradle.java.home=\"$(dirname \"$(dirname \"$(readlink -f \"$(which java)\")\")\")\" help"
+}
