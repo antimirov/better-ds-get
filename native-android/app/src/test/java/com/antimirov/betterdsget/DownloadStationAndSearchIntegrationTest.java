@@ -48,6 +48,8 @@ public class DownloadStationAndSearchIntegrationTest {
                 "SYNO.DownloadStation2.Task.List": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 2 },
                 "SYNO.DownloadStation2.Task.List.Polling": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 2 },
                 "SYNO.DownloadStation2.Settings.BTSearch": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 1 },
+                "SYNO.DownloadStation2.Settings.BT": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 1 },
+                "SYNO.DownloadStation.Info": { "path": "DownloadStation/info.cgi", "minVersion": 1, "maxVersion": 2 },
                 "SYNO.DownloadStation.BTSearch": { "path": "DownloadStation/btsearch.cgi", "minVersion": 1, "maxVersion": 1 }
               }
             }
@@ -197,6 +199,40 @@ public class DownloadStationAndSearchIntegrationTest {
         RecordedRequest startReq2 = server.takeRequest();
         String startBody2 = URLDecoder.decode(startReq2.getBody().readUtf8(), StandardCharsets.UTF_8.name());
         assertTrue(startBody2.contains("method=start") && startBody2.contains("keyword=ubuntu"));
+    }
+
+    @Test
+    public void testGetMaxSeedingRatioDs2AndLegacyFallback() throws Exception {
+        // 1. DS2 SYNO.DownloadStation2.Settings.BT returns seeding_ratio = 150
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                "{ \"success\": true, \"data\": { \"seeding_ratio\": 150 } }"
+        ));
+        assertEquals(150, ds.getMaxSeedingRatio());
+        RecordedRequest req1 = server.takeRequest();
+        String body1 = URLDecoder.decode(req1.getBody().readUtf8(), StandardCharsets.UTF_8.name());
+        assertTrue(body1.contains("api=SYNO.DownloadStation2.Settings.BT"));
+        assertTrue(body1.contains("method=get"));
+
+        // 2. DS2 returns is_seeding_ratio_enabled = false -> 0 (unlimited)
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                "{ \"success\": true, \"data\": { \"is_seeding_ratio_enabled\": false, \"seeding_ratio\": 150 } }"
+        ));
+        assertEquals(0, ds.getMaxSeedingRatio());
+        server.takeRequest();
+
+        // 3. DS2 lacks ratio key -> falls back to SYNO.DownloadStation.Info getconfig
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                "{ \"success\": true, \"data\": {} }"
+        ));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                "{ \"success\": true, \"data\": { \"bt_seeding_ratio\": 200 } }"
+        ));
+        assertEquals(200, ds.getMaxSeedingRatio());
+        server.takeRequest(); // consume DS2
+        RecordedRequest reqLegacy = server.takeRequest();
+        String bodyLegacy = URLDecoder.decode(reqLegacy.getBody().readUtf8(), StandardCharsets.UTF_8.name());
+        assertTrue(bodyLegacy.contains("api=SYNO.DownloadStation.Info"));
+        assertTrue(bodyLegacy.contains("method=getconfig"));
     }
 }
 
