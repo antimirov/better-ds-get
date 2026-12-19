@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0] - 2026-12-19
+
+### Added
+- **Torrent Ratio Percentage & Max Seeding Ratio** ([#1](https://github.com/antimirov/better-ds-get/issues/1), [#4](https://github.com/antimirov/better-ds-get/pull/4)): Displays a `Ratio:` row in Task Detail → **Info** for BT tasks (including configured max seeding ratio or `Unlimited` when available) and a compact ratio on `SEEDING` task cards (`SEEDING · 42.9% / 150%`). Fetches the global setting via `SYNO.DownloadStation2.Settings.BT` (`get`) with a safe `try/catch` fallback to `SYNO.DownloadStation.Info` (`getconfig`).
+- **Automated Signed APK CI/CD**: Added `.github/workflows/android.yml` to run unit/integration tests, build the signed release APK, and publish GitHub Releases automatically on `v*` tags.
+
+### Changed
+- **Java-Only Repository Layout**: Retired all legacy JavaScript / TypeScript / React Native / Expo files (`App.tsx`, `index.ts`, `src/`, `plugins/`, `assets/`, `app.json`, `eas.json`, `package.json`, `package-lock.json`, `tsconfig.json`) and promoted `native-android/` to the repository root.
+
 ## [1.6.0] - 2026-11-25
 
 ### Changed

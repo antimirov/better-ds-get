@@ -1,56 +1,33 @@
-# dependencies
-node_modules/
+# Gradle / Android build outputs
+/.gradle/
+/build/
+/app/build/
+/local.properties
+/builds/
 
-# Expo
-.expo/
-dist/
-web-build/
-expo-env.d.ts
-
-# Native
-.kotlin/
-*.orig.*
+# Signing keys & local secrets
+/keystore.properties
+keystore.properties
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
-
-# Metro
-.metro-health-check*
-
-# debug
-npm-debug.*
-yarn-debug.*
-yarn-error.*
-
-# macOS
-.DS_Store
 *.pem
-
-# local env files
 .env*.local
 secrets.txt
 
-# typescript
-*.tsbuildinfo
-
-# generated native folders
+# Legacy local folders (if present locally)
+node_modules/
+.expo/
 /ios
 /android
-/builds/
 
-# native-android build outputs
-/native-android/.gradle/
-/native-android/build/
-/native-android/app/build/
-/native-android/local.properties
-/native-android/keystore.properties
-keystore.properties
-*.keystore
+# macOS / editor
+.DS_Store
+.vscode/
 
-# Untracked local files
+# Untracked local reference files
 *.pdf
 *.apk
-
-.vscode/

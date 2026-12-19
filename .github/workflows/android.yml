@@ -38,11 +38,11 @@ jobs:
           import re
           from pathlib import Path
 
-          gradle = Path("native-android/app/build.gradle").read_text(encoding="utf-8")
+          gradle = Path("app/build.gradle").read_text(encoding="utf-8")
           code_m = re.search(r"^\s*versionCode\s*=\s*(\d+)", gradle, re.MULTILINE)
           name_m = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', gradle, re.MULTILINE)
           if not code_m or not name_m:
-              raise SystemExit("Could not parse versionCode/versionName from native-android/app/build.gradle")
+              raise SystemExit("Could not parse versionCode/versionName from app/build.gradle")
 
           version_code = code_m.group(1)
           version_name = name_m.group(1)
@@ -50,7 +50,7 @@ jobs:
           ref_name = os.environ.get("GITHUB_REF_NAME", "")
           if ref_type == "tag" and ref_name.removeprefix("v") != version_name:
               raise SystemExit(
-                  f"Tag {ref_name} does not match native-android/app/build.gradle versionName {version_name}."
+                  f"Tag {ref_name} does not match app/build.gradle versionName {version_name}."
               )
 
           print(f"version_code={version_code}")
@@ -80,13 +80,12 @@ jobs:
             exit 1
           fi
           umask 077
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > native-android/release.jks
-          chmod 600 native-android/release.jks
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.jks
+          chmod 600 release.jks
 
       - name: Test & build signed release APK
-        working-directory: native-android
         env:
-          BDG_KEYSTORE_FILE: ${{ github.workspace }}/native-android/release.jks
+          BDG_KEYSTORE_FILE: ${{ github.workspace }}/release.jks
           BDG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           BDG_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           BDG_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -94,19 +93,19 @@ jobs:
 
       - name: Stage versioned APK
         run: |
-          cp native-android/app/build/outputs/apk/release/app-release.apk \
-            "native-android/app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}"
+          cp app/build/outputs/apk/release/app-release.apk \
+            "app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}"
 
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: better-ds-get-release-apk
-          path: native-android/app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}
+          path: app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}
           retention-days: 30
 
       - name: Remove release keystore
         if: always()
-        run: rm -f native-android/release.jks
+        run: rm -f release.jks
 
   release-android:
     needs: build-android
@@ -133,7 +132,7 @@ jobs:
           APK_PATH="apk/${{ needs.build-android.outputs.apk_name }}"
           NOTES="Automated signed Android release\n- Version: ${{ needs.build-android.outputs.version_name }} (build ${{ needs.build-android.outputs.version_code }})\n- Commit: ${{ needs.build-android.outputs.git_sha }}\n- Built: ${{ needs.build-android.outputs.build_date }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; refusing to replace its APK. Bump versionName/versionCode in native-android/app/build.gradle." >&2
+            echo "Release $TAG already exists; refusing to replace its APK. Bump versionName/versionCode in app/build.gradle." >&2
             exit 1
           fi
           gh release create "$TAG" "$APK_PATH" \

@@ -8,8 +8,10 @@ A fast, lightweight, pure native Android client (Java) for Synology's Download S
 
 ## Repository Structure
 
-- **[`native-android/`](./native-android)** — Active **v1.6.0+** pure Android Java codebase (zero third-party runtime dependencies; uses only the Android SDK and `org.json`).
-- **Root React Native / Expo files** (`App.tsx`, `src/`, `plugins/`, `package.json`, `app.json`) — Legacy **v1.0.0–v1.5.1** implementation, retained temporarily for reference during the transition. Once retired, `native-android/` will be promoted to the repository root.
+Pure native Android Java project at the repository root (zero third-party runtime dependencies; uses only the Android SDK and `org.json`).
+
+- **`app/`** — Android application module, Java sources, resources, and JUnit / `MockWebServer` tests.
+- **`.github/workflows/android.yml`** — Automated CI/CD pipeline that runs tests, builds the signed release APK, and publishes GitHub Releases on `v*` tags.
 
 ## Why "Better"?
 
@@ -33,7 +35,7 @@ Original Synology "DS Get" app suffered from several issues:
 - **Smart Persistence & Stability**: Remembers URL/QuickConnect ID, account, and password; keeps sessions alive with a periodic heartbeat; supports on-demand 2FA/OTP login while preserving entered credentials.
 - **Smart Foreground Notification Service**: Live 3-second speedometer in the notification bar for active downloads plus tap-to-open completion/error notifications.
 
-## Getting Started (Native Android `v1.6.0+`)
+## Getting Started
 
 ### Prerequisites
 - JDK 17
@@ -43,8 +45,8 @@ Original Synology "DS Get" app suffered from several issues:
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/antimirov/better_ds_get.git
-   cd better_ds_get/native-android
+   git clone https://github.com/antimirov/better-ds-get.git
+   cd better-ds-get
    ```
 
 2. Run the automated JUnit & `MockWebServer` test suite:
@@ -56,17 +58,7 @@ Original Synology "DS Get" app suffered from several issues:
    ```bash
    ./gradlew assembleRelease
    ```
-   *(If `native-android/keystore.properties` is present, release builds are signed with your release keystore; otherwise Gradle falls back to the debug keystore for local builds.)*
-
-<details>
-<summary>Legacy React Native / Expo Setup (v1.5.1 and earlier)</summary>
-
-```bash
-npm install
-npx expo start
-```
-
-</details>
+   *(If `keystore.properties` is present, release builds are signed with your release keystore; otherwise Gradle falls back to the debug keystore for local builds.)*
 
 ## Roadmap
 
@@ -91,11 +83,12 @@ npx expo start
 - [x] **v1.4.0 Release** (UX Polish, Search Fixes, Engine Status Panel, Sortable Results, **Smart Foreground Tracking**, Custom Icon).
 - [x] **v1.5.0–v1.5.1 Releases** (Torrent Intent Destination Selection, Native Background Timer, DSM Engine Preferences, Concurrent Abort Isolation).
 - [x] **v1.6.0 Release** (Pure Native Android Java Rewrite, ~608 KB APK, QuickConnect Relay & Roaming Re-Resolution, Live Restore Progress, Automated Test Suite).
-- [ ] Promote `native-android/` to repository root and retire legacy React Native files.
+- [x] Promote `native-android/` to repository root and retire legacy React Native files.
 - [ ] Add a "Remember Me" checkbox to the login screen.
 - [ ] Dark mode - ability to switch to light theme.
-- [ ] Show torrent upload/download ratio percentage ([#1](https://github.com/antimirov/better-ds-get/issues/1)).
-- [ ] Show configured max seeding ratio ([#1](https://github.com/antimirov/better-ds-get/issues/1)).
+- [x] Show torrent upload/download ratio percentage ([#1](https://github.com/antimirov/better-ds-get/issues/1)).
+- [x] Show configured max seeding ratio ([#1](https://github.com/antimirov/better-ds-get/issues/1)).
+- [x] Automated signed APK builds & GitHub Releases via GitHub Actions.
 
 ## License
 
