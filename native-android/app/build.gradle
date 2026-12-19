@@ -22,6 +22,9 @@ android {
         keystorePropsFile.withInputStream { keystoreProps.load(it) }
     }
 
+    def envKeystore = System.getenv("BDG_KEYSTORE_FILE")
+    def hasReleaseSigning = (envKeystore && file(envKeystore).exists()) || keystorePropsFile.exists()
+
     signingConfigs {
         debug {
             def userDebugKeystore = file("${System.getProperty('user.home')}/.android/debug.keystore")
@@ -31,7 +34,12 @@ android {
             keyPassword 'android'
         }
         release {
-            if (keystorePropsFile.exists()) {
+            if (envKeystore) {
+                storeFile file(envKeystore)
+                storePassword System.getenv("BDG_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("BDG_KEY_ALIAS")
+                keyPassword System.getenv("BDG_KEY_PASSWORD")
+            } else if (keystorePropsFile.exists()) {
                 storeFile rootProject.file(keystoreProps['storeFile'])
                 storePassword keystoreProps['storePassword']
                 keyAlias keystoreProps['keyAlias']
@@ -45,7 +53,7 @@ android {
             minifyEnabled = true
             shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig = keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
+            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
         debug {
             signingConfig = signingConfigs.debug
