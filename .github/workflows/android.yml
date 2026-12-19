@@ -91,6 +91,33 @@ jobs:
           BDG_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon -Dorg.gradle.java.home="${JAVA_HOME}" test assembleRelease
 
+      - name: Extract changelog notes
+        run: |
+          python3 - "${{ steps.meta.outputs.version_name }}" "${{ steps.meta.outputs.version_code }}" "${{ steps.meta.outputs.git_sha }}" "${{ steps.meta.outputs.build_date }}" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          ver, code, sha, built = sys.argv[1:5]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          notes = m.group(1).strip() if m else f"Release v{ver}"
+          footer = (
+              f"\n\n---\n"
+              f"- Version: `{ver}` (build `{code}`)\n"
+              f"- Commit: `{sha}`\n"
+              f"- Built: `{built}`\n"
+          )
+          Path("app/build/outputs/apk/release/release-notes.md").write_text(
+              f"## What's New in v{ver}\n\n{notes}{footer}",
+              encoding="utf-8",
+          )
+          PY
+
       - name: Stage versioned APK
         run: |
           cp app/build/outputs/apk/release/app-release.apk \
@@ -100,7 +127,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: better-ds-get-release-apk
-          path: app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}
+          path: |
+            app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}
+            app/build/outputs/apk/release/release-notes.md
           retention-days: 30
 
       - name: Remove release keystore
@@ -130,12 +159,12 @@ jobs:
         run: |
           TAG="v${{ needs.build-android.outputs.version_name }}"
           APK_PATH="apk/${{ needs.build-android.outputs.apk_name }}"
-          NOTES="Automated signed Android release\n- Version: ${{ needs.build-android.outputs.version_name }} (build ${{ needs.build-android.outputs.version_code }})\n- Commit: ${{ needs.build-android.outputs.git_sha }}\n- Built: ${{ needs.build-android.outputs.build_date }}"
+          NOTES_PATH="apk/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; refusing to replace its APK. Bump versionName/versionCode in app/build.gradle." >&2
             exit 1
           fi
           gh release create "$TAG" "$APK_PATH" \
             --title "Better DS Get ${TAG}" \
-            --notes "$(printf '%b' "$NOTES")" \
+            --notes-file "$NOTES_PATH" \
             --target "${{ github.sha }}"
