@@ -126,5 +126,25 @@ public class FormatAndGeoUnitTest {
         String wrapped = "exp://127.0.0.1:8081/--/magnet:?xt=urn:btih:abcdef";
         assertEquals("magnet:?xt=urn:btih:abcdef", TorrentIntentHelper.cleanUriString(wrapped));
     }
+
+    @Test
+    public void testRatioCalculationAndFormatting() {
+        assertEquals(0.0, FormatUtils.computeRatioPercentage(0, 0), 0.001);
+        assertEquals(0.0, FormatUtils.computeRatioPercentage(0, 1024), 0.001);
+        assertEquals(42.9, FormatUtils.computeRatioPercentage(1000, 429), 0.001);
+        assertEquals(150.0, FormatUtils.computeRatioPercentage(2048, 3072), 0.001);
+
+        // Full detail formatting with unknown, unlimited, and configured max ratio
+        assertEquals("0.0%", FormatUtils.formatRatio(0, 0, -1));
+        assertEquals("—", FormatUtils.formatRatio(0, 1024, -1));
+        assertEquals("42.9%", FormatUtils.formatRatio(1000, 429, -1));
+        assertEquals("42.9% (Max: 150%)", FormatUtils.formatRatio(1000, 429, 150));
+        assertEquals("42.9% (Max: Unlimited)", FormatUtils.formatRatio(1000, 429, 0));
+
+        // Compact formatting for seeding task cards
+        assertEquals("42.9%", FormatUtils.formatRatioCompact(1000, 429, -1));
+        assertEquals("42.9%", FormatUtils.formatRatioCompact(1000, 429, 0));
+        assertEquals("42.9% / 150%", FormatUtils.formatRatioCompact(1000, 429, 150));
+    }
 }
 

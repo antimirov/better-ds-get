@@ -114,6 +114,7 @@ public class MainActivity extends Activity {
     private List<TaskItem> tasks = new ArrayList<>();
     private TransferStats transferStats = new TransferStats(0, 0);
     private String defaultDestination = "";
+    private int maxSeedingRatio = -1; // -1 = unknown, 0 = unlimited, >0 = percentage
     private String searchDestination = "";
     private boolean isInitialTasksLoading = true;
     private TaskItem pendingOptimisticTask = null;
@@ -507,6 +508,10 @@ public class MainActivity extends Activity {
                         searchDestination = def;
                     }
                 }
+            } catch (Exception ignored) {}
+
+            try {
+                maxSeedingRatio = sessionManager.execute(() -> sessionManager.getDs().getMaxSeedingRatio());
             } catch (Exception ignored) {}
 
             try {
@@ -1139,7 +1144,12 @@ public class MainActivity extends Activity {
             statusRow.setOrientation(LinearLayout.HORIZONTAL);
             statusRow.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
 
-            TextView statusTv = UiTheme.makeText(this, item.status.toUpperCase(Locale.US), 11, accentColor, true);
+            String statusText = item.status.toUpperCase(Locale.US);
+            if ("seeding".equalsIgnoreCase(item.status)
+                    && ("bt".equalsIgnoreCase(item.type) || item.sizeUploaded > 0)) {
+                statusText += " · " + FormatUtils.formatRatioCompact(item.sizeDownloaded, item.sizeUploaded, maxSeedingRatio);
+            }
+            TextView statusTv = UiTheme.makeText(this, statusText, 11, accentColor, true);
             statusTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView progTv = UiTheme.makeText(this, "", 12, UiTheme.COLOR_TEXT_MUTED, false);
@@ -1653,6 +1663,10 @@ public class MainActivity extends Activity {
 
                 card.addView(UiTheme.makeInfoRow(this, "Transfer (↓/↑):",
                         FormatUtils.formatBytes(info.sizeDownloaded) + " / " + FormatUtils.formatBytes(info.sizeUploaded)));
+                if ("bt".equalsIgnoreCase(info.type) || info.sizeUploaded > 0) {
+                    card.addView(UiTheme.makeInfoRow(this, "Ratio:",
+                            FormatUtils.formatRatio(info.sizeDownloaded, info.sizeUploaded, maxSeedingRatio)));
+                }
                 card.addView(UiTheme.makeInfoRow(this, "Downloaded Pieces:", FormatUtils.formatPieces(info)));
                 card.addView(UiTheme.makeInfoRow(this, "URL:", info.uri, 1));
 
@@ -2723,6 +2737,7 @@ public class MainActivity extends Activity {
                     bgExecutor.execute(() -> {
                         sessionManager.disconnect(false);
                         uiHandler.post(() -> {
+                            maxSeedingRatio = -1;
                             needsOtp = false;
                             loginDraftUrl = null;
                             loginDraftAccount = null;

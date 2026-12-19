@@ -80,6 +80,34 @@ public final class FormatUtils {
         return info.connectedSeeder + info.connectedLeecher;
     }
 
+    public static double computeRatioPercentage(long sizeDownloaded, long sizeUploaded) {
+        if (sizeDownloaded <= 0 || sizeUploaded <= 0) return 0.0;
+        return (sizeUploaded * 100.0) / sizeDownloaded;
+    }
+
+    public static String formatRatio(long sizeDownloaded, long sizeUploaded, int maxRatioPercent) {
+        String base = (sizeDownloaded <= 0 && sizeUploaded > 0)
+                ? "—"
+                : String.format(Locale.US, "%.1f%%", computeRatioPercentage(sizeDownloaded, sizeUploaded));
+        if (maxRatioPercent > 0) {
+            return base + " (Max: " + maxRatioPercent + "%)";
+        }
+        if (maxRatioPercent == 0) {
+            return base + " (Max: Unlimited)";
+        }
+        return base;
+    }
+
+    public static String formatRatioCompact(long sizeDownloaded, long sizeUploaded, int maxRatioPercent) {
+        String base = (sizeDownloaded <= 0 && sizeUploaded > 0)
+                ? "—"
+                : String.format(Locale.US, "%.1f%%", computeRatioPercentage(sizeDownloaded, sizeUploaded));
+        if (maxRatioPercent > 0) {
+            return base + " / " + maxRatioPercent + "%";
+        }
+        return base;
+    }
+
     public static String maskSid(String sid) {
         if (sid == null || sid.isEmpty()) return "N/A";
         if (sid.length() <= 8) return "****";
