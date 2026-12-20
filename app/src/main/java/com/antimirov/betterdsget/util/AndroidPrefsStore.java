@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Log;
 
+import com.antimirov.betterdsget.api.CertPinStore;
 import com.antimirov.betterdsget.api.Models.StoredCredentials;
 import com.antimirov.betterdsget.api.SessionManager.CredentialStore;
 
@@ -20,8 +21,9 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 
 /**
- * Android SharedPreferences implementation of {@link CredentialStore},
- * plus helpers for recent destination folders and background task state.
+ * Android SharedPreferences implementation of {@link CredentialStore}
+ * and {@link CertPinStore}, plus helpers for recent destination folders
+ * and background task state.
  *
  * The NAS password and session id are encrypted at rest with an Android
  * Keystore-backed AES-GCM key (see {@link SecretCrypto}); URL, account and
@@ -40,7 +42,7 @@ import javax.crypto.SecretKey;
  *   credentials load with an empty password (URL/account preserved for
  *   prefill, user re-enters the password) and the SID loads as null.
  */
-public class AndroidPrefsStore implements CredentialStore {
+public class AndroidPrefsStore implements CredentialStore, CertPinStore {
     private static final String PREFS_NAME = "better_ds_get_prefs";
     private static final String KEY_CREDS = "better_ds_get_creds";
     private static final String KEY_ACTIVE_URL = "synology_nas_url";
@@ -49,6 +51,7 @@ public class AndroidPrefsStore implements CredentialStore {
     private static final String KEY_LAST_INTERACTION = "last_interaction_time";
     private static final String KEY_LAST_KNOWN_TASKS = "last_known_tasks";
     private static final String KEYSTORE_ALIAS = "better_ds_get_creds_key";
+    private static final String KEY_CERT_PINS = "cert_pins";
     private static final String TAG = "AndroidPrefsStore";
 
     private final SharedPreferences prefs;
@@ -265,5 +268,46 @@ public class AndroidPrefsStore implements CredentialStore {
         if (tasksMap == null) return;
         prefs.edit().putString(KEY_LAST_KNOWN_TASKS, tasksMap.toString()).apply();
     }
-}
 
+    // ── Certificate pins (TOFU) ────────────────────────────────────
+    // Stored as a JSON object {host:port: sha256hex}. commit() rather
+    // than apply(): a pin must be durable before the connection that
+    // created it is trusted, and clearing one is a security decision.
+
+    @Override
+    public synchronized String getPin(String hostKey) {
+        String pin = loadCertPins().optString(hostKey, "");
+        return pin.isEmpty() ? null : pin;
+    }
+
+    @Override
+    public synchronized void savePin(String hostKey, String fingerprint) {
+        try {
+            JSONObject pins = loadCertPins();
+            pins.put(hostKey, fingerprint);
+            prefs.edit().putString(KEY_CERT_PINS, pins.toString()).commit();
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public synchronized void clearPin(String hostKey) {
+        JSONObject pins = loadCertPins();
+        pins.remove(hostKey);
+        prefs.edit().putString(KEY_CERT_PINS, pins.toString()).commit();
+    }
+
+    /** Recovery path when the exact pinned endpoint is unknown (QuickConnect). */
+    public synchronized void clearAllCertPins() {
+        prefs.edit().remove(KEY_CERT_PINS).commit();
+    }
+
+    private JSONObject loadCertPins() {
+        String raw = prefs.getString(KEY_CERT_PINS, null);
+        if (raw == null || raw.isEmpty()) return new JSONObject();
+        try {
+            return new JSONObject(raw);
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+}

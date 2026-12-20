@@ -26,6 +26,7 @@ import android.widget.Toast;
 
 import com.antimirov.betterdsget.R;
 import com.antimirov.betterdsget.TorrentIntentHelper.IncomingPayload;
+import com.antimirov.betterdsget.api.CertPinning;
 import com.antimirov.betterdsget.api.Models.ConnectionInfo;
 import com.antimirov.betterdsget.api.Models.FolderEntry;
 import com.antimirov.betterdsget.api.Models.TaskFileItem;
@@ -380,7 +381,17 @@ public final class AppDialogs {
         TextView sslLabel = UiTheme.makeText(activity, "Encryption (SSL)", 13, UiTheme.COLOR_TEXT_MUTED, false);
         sslLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         sslRow.addView(sslLabel);
-        TextView sslVal = UiTheme.makeText(activity, info.isHttps ? "HTTPS / SECURE" : "HTTP / INSECURE", 13,
+        String sslText;
+        if (!info.isHttps) {
+            sslText = "HTTP (cleartext)";
+        } else {
+            String hostKey = CertPinning.hostKeyForUrl(info.baseUrl);
+            boolean pinned = hostKey != null
+                    && sessionManager.getClient().getCertPinStore() != null
+                    && sessionManager.getClient().getCertPinStore().getPin(hostKey) != null;
+            sslText = pinned ? "HTTPS (pinned cert)" : "HTTPS";
+        }
+        TextView sslVal = UiTheme.makeText(activity, sslText, 13,
                 info.isHttps ? UiTheme.COLOR_GREEN : UiTheme.COLOR_AMBER, true);
         sslRow.addView(sslVal);
         root.addView(sslRow);

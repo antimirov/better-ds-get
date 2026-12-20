@@ -14,6 +14,9 @@ All notable changes to this project will be documented in this file.
 - **BT Search start/stop races** ([#12](https://github.com/antimirov/better-ds-get/issues/12)): a failed search start no longer leaves the UI spinning on a dead task, stopping during start cleans up the just-created NAS search task instead of orphaning it, concurrent starts are serialized, and stale poll results cannot overwrite newer ones.
 - **Clear failed tasks** ([#13](https://github.com/antimirov/better-ds-get/issues/13)): now clears every failed status (e.g. out-of-space, invalid torrent, permission denied), not only generic errors.
 
+- **TLS certificate pinning instead of trust-all** ([#9](https://github.com/antimirov/better-ds-get/issues/9)): HTTPS connections now validate via the platform trust store when the certificate chain and hostname check out, and otherwise pin the NAS leaf certificate on first use (SHA-256, per host:port); a changed certificate is rejected with a "Trust new certificate" recovery prompt on the login screen instead of being silently accepted. Connection Info no longer claims "HTTPS / SECURE" — it shows `HTTPS`, `HTTPS (pinned cert)`, or `HTTP (cleartext)`.
+- **HTTPS by default for bare addresses** ([#14](https://github.com/antimirov/better-ds-get/issues/14)): typing a host without a scheme now defaults to `https://host:5001` instead of cleartext HTTP; explicit `:5000` still means HTTP, other ports default to HTTPS, and an explicit `http://` is honoured.
+
 ## [1.7.1] - 2026-12-20
 
 ### Fixed

@@ -18,7 +18,9 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.security.SecureRandom;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -33,13 +35,15 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 /**
  * Core HTTP/JSON API client for Synology DSM Web API.
  *
  * Improvements over both the original DS Get app and the React Native bridge:
- * - Native SSL socket factory that accepts self-signed NAS certificates without OS hacks
+ * - TLS that accepts self-signed NAS certificates via trust-on-first-use
+ *   certificate pinning (see {@link CertPinning}), not trust-all
  * - Exact byte-ordered multipart builder in pure Java (zero base64 temp-file workarounds)
  * - Isolated per-request connections tracked in a thread-safe Set so background polling
  *   never clobbers in-flight search or UI requests
@@ -47,8 +51,7 @@ import javax.net.ssl.X509TrustManager;
 public class SynologyClient {
     private static final String SESSION_NAME = "DownloadStation";
     private static final int DEFAULT_TIMEOUT_MS = 15000;
-    private static final SSLSocketFactory TRUST_ALL_SSL_FACTORY = createTrustAllSslFactory();
-
+    private volatile CertPinStore certPinStore;
     private volatile String baseUrl = "";
     private volatile String sid = null;
     private volatile int defaultTimeoutMs = DEFAULT_TIMEOUT_MS;
@@ -83,6 +86,15 @@ public class SynologyClient {
 
     public String getBaseUrl() {
         return baseUrl;
+    }
+
+    /** Store for TOFU certificate pins; may be null (pins not persisted). */
+    public void setCertPinStore(CertPinStore certPinStore) {
+        this.certPinStore = certPinStore;
+    }
+
+    public CertPinStore getCertPinStore() {
+        return certPinStore;
     }
 
     public boolean isHttps() {
@@ -434,7 +446,7 @@ public class SynologyClient {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             if (conn instanceof HttpsURLConnection) {
-                configureTrustAllHttps((HttpsURLConnection) conn);
+                configurePinnedHttps((HttpsURLConnection) conn, certPinStore);
             }
 
             conn.setRequestMethod(method);
@@ -464,6 +476,10 @@ public class SynologyClient {
         } catch (SocketTimeoutException e) {
             throw new NetworkError("Request timed out", NetworkError.Category.TIMEOUT, e);
         } catch (IOException e) {
+            String pinError = findPinMismatchMessage(e);
+            if (pinError != null) {
+                throw new NetworkError(pinError, NetworkError.Category.NETWORK, e);
+            }
             String msg = e.getMessage() != null ? e.getMessage() : "Network error";
             if (msg.toLowerCase(Locale.US).contains("timed out") || msg.toLowerCase(Locale.US).contains("timeout")) {
                 throw new NetworkError("Request timed out", NetworkError.Category.TIMEOUT, e);
@@ -533,36 +549,132 @@ public class SynologyClient {
         }
     }
 
-    public static void configureTrustAllHttps(HttpsURLConnection https) {
+    /**
+     * Installs the pinning TLS configuration on a connection: platform
+     * validation first, TOFU certificate pinning for self-signed /
+     * name-mismatched NAS certificates (see {@link CertPinning}).
+     *
+     * The hostname verifier stays permissive because identity is bound
+     * by the trust manager instead — either the platform chain validates
+     * <em>and</em> the certificate names this host, or the leaf
+     * certificate matches the pin stored for this {@code host:port}.
+     * A verifier check on top would only re-break LAN-IP and
+     * QuickConnect addresses whose certificates name the DDNS host.
+     */
+    public static void configurePinnedHttps(HttpsURLConnection https, CertPinStore pinStore) {
         if (https == null) return;
-        if (TRUST_ALL_SSL_FACTORY != null) {
-            https.setSSLSocketFactory(TRUST_ALL_SSL_FACTORY);
+        URL url = https.getURL();
+        String host = url != null ? url.getHost() : "";
+        int port = url != null && url.getPort() > 0 ? url.getPort() : 443;
+        SSLSocketFactory factory = createPinnedSslFactory(
+                CertPinning.hostKey(host, port), host, pinStore);
+        if (factory != null) {
+            https.setSSLSocketFactory(factory);
         }
         https.setHostnameVerifier((hostname, session) -> true);
     }
 
-    private static SSLSocketFactory createTrustAllSslFactory() {
+    /**
+     * @deprecated Formerly trust-all; now delegates to
+     * {@link #configurePinnedHttps} without a pin store (platform
+     * validation or unpersisted TOFU). Kept for source compatibility.
+     */
+    @Deprecated
+    public static void configureTrustAllHttps(HttpsURLConnection https) {
+        configurePinnedHttps(https, null);
+    }
+
+    private static SSLSocketFactory createPinnedSslFactory(String hostKey, String host,
+                                                           CertPinStore pinStore) {
         try {
-            TrustManager[] trustAllCerts = new TrustManager[]{
-                    new X509TrustManager() {
-                        @Override
-                        public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-
-                        @Override
-                        public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-
-                        @Override
-                        public X509Certificate[] getAcceptedIssuers() {
-                            return new X509Certificate[0];
-                        }
-                    }
+            X509TrustManager platform = platformTrustManager();
+            TrustManager[] managers = new TrustManager[]{
+                    createPinningTrustManager(hostKey, host, pinStore, platform)
             };
             SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, trustAllCerts, new SecureRandom());
+            sslContext.init(null, managers, new SecureRandom());
             return sslContext.getSocketFactory();
         } catch (Exception e) {
             return null;
         }
     }
-}
 
+    static X509TrustManager platformTrustManager() throws Exception {
+        TrustManagerFactory factory =
+                TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        factory.init((KeyStore) null);
+        for (TrustManager manager : factory.getTrustManagers()) {
+            if (manager instanceof X509TrustManager) {
+                return (X509TrustManager) manager;
+            }
+        }
+        throw new IllegalStateException("No platform X509TrustManager");
+    }
+
+    /**
+     * Trust manager implementing the {@link CertPinning} policy for one
+     * endpoint. Package-visible for unit tests with a fake platform
+     * trust manager.
+     */
+    public static X509TrustManager createPinningTrustManager(String hostKey, String host,
+                                                      CertPinStore pinStore,
+                                                      X509TrustManager platform) {
+        return new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType)
+                    throws CertificateException {
+                platform.checkClientTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType)
+                    throws CertificateException {
+                if (chain == null || chain.length == 0) {
+                    throw new CertificateException("Empty certificate chain for " + hostKey);
+                }
+                boolean platformValid;
+                try {
+                    platform.checkServerTrusted(chain, authType);
+                    platformValid = CertPinning.hostnameMatches(host, chain[0]);
+                } catch (CertificateException e) {
+                    platformValid = false;
+                }
+                String fingerprint = CertPinning.fingerprint(chain[0]);
+                String storedPin = pinStore != null ? pinStore.getPin(hostKey) : null;
+                switch (CertPinning.decide(platformValid, storedPin, fingerprint)) {
+                    case ACCEPT_PLATFORM:
+                    case ACCEPT_PINNED:
+                        return;
+                    case ACCEPT_TOFU_SAVE:
+                        if (pinStore != null) {
+                            pinStore.savePin(hostKey, fingerprint);
+                        }
+                        return;
+                    default:
+                        throw new CertificateException(
+                                "Certificate pin mismatch for " + hostKey
+                                        + ": the NAS presented a different certificate than the one "
+                                        + "previously trusted. If you renewed the NAS certificate, "
+                                        + "use 'Trust new certificate' on the login screen; "
+                                        + "otherwise this may be a man-in-the-middle attack.");
+                }
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return platform.getAcceptedIssuers();
+            }
+        };
+    }
+
+    /** Finds a pin-mismatch message anywhere in an exception cause chain. */
+    public static String findPinMismatchMessage(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            String msg = t.getMessage();
+            if (msg != null && msg.contains("Certificate pin mismatch")) {
+                return msg;
+            }
+        }
+        return null;
+    }
+}

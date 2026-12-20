@@ -43,11 +43,16 @@ public class QuickConnectResolver {
     }
 
     public static String resolveQuickConnect(String quickConnectId, ProgressListener listener) throws Exception {
-        return resolveQuickConnect(quickConnectId, QUICKCONNECT_API_URL, listener);
+        return resolveQuickConnect(quickConnectId, QUICKCONNECT_API_URL, listener, null);
+    }
+
+    public static String resolveQuickConnect(String quickConnectId, ProgressListener listener,
+                                             CertPinStore pinStore) throws Exception {
+        return resolveQuickConnect(quickConnectId, QUICKCONNECT_API_URL, listener, pinStore);
     }
 
     public static String resolveQuickConnect(String quickConnectId, String relayUrl) throws Exception {
-        return resolveQuickConnect(quickConnectId, relayUrl, null);
+        return resolveQuickConnect(quickConnectId, relayUrl, null, null);
     }
 
     /**
@@ -57,15 +62,26 @@ public class QuickConnectResolver {
      * candidate when the first one cannot sustain a full login.
      */
     public static List<String> resolveQuickConnectCandidates(String quickConnectId, ProgressListener listener) throws Exception {
-        return resolveCandidates(quickConnectId, QUICKCONNECT_API_URL, listener, true);
+        return resolveCandidates(quickConnectId, QUICKCONNECT_API_URL, listener, true, null);
+    }
+
+    public static List<String> resolveQuickConnectCandidates(String quickConnectId, ProgressListener listener,
+                                                             CertPinStore pinStore) throws Exception {
+        return resolveCandidates(quickConnectId, QUICKCONNECT_API_URL, listener, true, pinStore);
     }
 
     public static String resolveQuickConnect(String quickConnectId, String relayUrl, ProgressListener listener) throws Exception {
-        return resolveCandidates(quickConnectId, relayUrl, listener, false).get(0);
+        return resolveCandidates(quickConnectId, relayUrl, listener, false, null).get(0);
+    }
+
+    public static String resolveQuickConnect(String quickConnectId, String relayUrl, ProgressListener listener,
+                                             CertPinStore pinStore) throws Exception {
+        return resolveCandidates(quickConnectId, relayUrl, listener, false, pinStore).get(0);
     }
 
     private static List<String> resolveCandidates(String quickConnectId, String relayUrl,
-                                                  ProgressListener listener, boolean collectAll) throws Exception {
+                                                  ProgressListener listener, boolean collectAll,
+                                                  CertPinStore pinStore) throws Exception {
         if (quickConnectId == null || quickConnectId.trim().isEmpty()) {
             throw new IllegalArgumentException("Invalid QuickConnect ID");
         }
@@ -98,9 +114,10 @@ public class QuickConnectResolver {
             notifyStatus(listener, "Probing direct LAN / WAN addresses...");
             try {
                 return collectAll
-                        ? probeUrlsAll(directCandidates, DIRECT_PROBE_TIMEOUT_MS)
-                        : Collections.singletonList(probeUrls(directCandidates, DIRECT_PROBE_TIMEOUT_MS));
-            } catch (Exception ignored) {
+                        ? probeUrlsAll(directCandidates, DIRECT_PROBE_TIMEOUT_MS, pinStore)
+                        : Collections.singletonList(probeUrls(directCandidates, DIRECT_PROBE_TIMEOUT_MS, pinStore));
+            } catch (Exception e) {
+                if (SynologyClient.findPinMismatchMessage(e) != null) throw e;
                 // Direct/port-forwarded endpoints unreachable — fall through to QuickConnect Relay
             }
         }
@@ -111,9 +128,10 @@ public class QuickConnectResolver {
             notifyStatus(listener, "Connecting via QuickConnect Relay...");
             try {
                 return collectAll
-                        ? probeUrlsAll(relayCandidates, RELAY_PROBE_TIMEOUT_MS)
-                        : Collections.singletonList(probeUrls(relayCandidates, RELAY_PROBE_TIMEOUT_MS));
-            } catch (Exception ignored) {
+                        ? probeUrlsAll(relayCandidates, RELAY_PROBE_TIMEOUT_MS, pinStore)
+                        : Collections.singletonList(probeUrls(relayCandidates, RELAY_PROBE_TIMEOUT_MS, pinStore));
+            } catch (Exception e) {
+                if (SynologyClient.findPinMismatchMessage(e) != null) throw e;
                 // Existing relay endpoint stale or unreachable — request a fresh tunnel below
             }
         }
@@ -142,11 +160,12 @@ public class QuickConnectResolver {
                 List<String> freshRelayCandidates = extractRelayCandidates(tunnelData.optJSONObject("service"));
                 if (!freshRelayCandidates.isEmpty()) {
                     return collectAll
-                            ? probeUrlsAll(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS)
-                            : Collections.singletonList(probeUrls(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS));
+                            ? probeUrlsAll(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS, pinStore)
+                            : Collections.singletonList(probeUrls(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS, pinStore));
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            if (SynologyClient.findPinMismatchMessage(e) != null) throw e;
             // Fall through to final error message
         }
 
@@ -252,22 +271,26 @@ public class QuickConnectResolver {
 
     /** Short reachability probe for a single already-known endpoint. */
     public static boolean isReachable(String url, int timeoutMs) {
+        return isReachable(url, timeoutMs, null);
+    }
+
+    public static boolean isReachable(String url, int timeoutMs, CertPinStore pinStore) {
         try {
-            probeOne(url, timeoutMs);
+            probeOne(url, timeoutMs, pinStore);
             return true;
         } catch (Exception e) {
             return false;
         }
     }
 
-    private static String probeOne(String candidate, int timeoutMs) throws Exception {
+    private static String probeOne(String candidate, int timeoutMs, CertPinStore pinStore) throws Exception {
         String cleanUrl = candidate.replaceAll("/+$", "");
         String pingUrl = cleanUrl + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth";
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(pingUrl).openConnection();
             if (conn instanceof HttpsURLConnection) {
-                SynologyClient.configureTrustAllHttps((HttpsURLConnection) conn);
+                SynologyClient.configurePinnedHttps((HttpsURLConnection) conn, pinStore);
             }
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
@@ -291,7 +314,11 @@ public class QuickConnectResolver {
     }
 
     public static String probeUrls(List<String> urls, int timeoutMs) throws Exception {
-        List<String> winners = probeUrlsInternal(urls, timeoutMs, false);
+        return probeUrls(urls, timeoutMs, null);
+    }
+
+    public static String probeUrls(List<String> urls, int timeoutMs, CertPinStore pinStore) throws Exception {
+        List<String> winners = probeUrlsInternal(urls, timeoutMs, false, pinStore);
         return winners.get(0);
     }
 
@@ -302,12 +329,17 @@ public class QuickConnectResolver {
      * still yielding fallbacks.
      */
     public static List<String> probeUrlsAll(List<String> urls, int timeoutMs) throws Exception {
-        return probeUrlsInternal(urls, timeoutMs, true);
+        return probeUrlsAll(urls, timeoutMs, null);
+    }
+
+    public static List<String> probeUrlsAll(List<String> urls, int timeoutMs, CertPinStore pinStore) throws Exception {
+        return probeUrlsInternal(urls, timeoutMs, true, pinStore);
     }
 
     private static final long PROBE_GRACE_MS = 750L;
 
-    private static List<String> probeUrlsInternal(List<String> urls, int timeoutMs, boolean collectAll) throws Exception {
+    private static List<String> probeUrlsInternal(List<String> urls, int timeoutMs, boolean collectAll,
+                                                  CertPinStore pinStore) throws Exception {
         if (urls == null || urls.isEmpty()) {
             throw new Exception("No URLs to probe.");
         }
@@ -321,10 +353,11 @@ public class QuickConnectResolver {
 
         try {
             for (String candidate : urls) {
-                futures.add(completionService.submit(() -> probeOne(candidate, timeoutMs)));
+                futures.add(completionService.submit(() -> probeOne(candidate, timeoutMs, pinStore)));
             }
 
             List<String> successes = new ArrayList<>();
+            String pinMismatch = null;
             long deadline = System.currentTimeMillis() + timeoutMs;
             for (int i = 0; i < urls.size(); i++) {
                 long remaining = deadline - System.currentTimeMillis();
@@ -344,8 +377,21 @@ public class QuickConnectResolver {
                             deadline = Math.min(deadline, System.currentTimeMillis() + PROBE_GRACE_MS);
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    String mismatch = SynologyClient.findPinMismatchMessage(e);
+                    if (mismatch != null) {
+                        pinMismatch = mismatch;
+                    }
                     // Try next completed probe
+                }
+            }
+            if (pinMismatch != null) {
+                // A changed certificate must surface (recovery dialog), never
+                // silently downgrade to a cleartext candidate. HTTPS successes
+                // on other endpoints remain usable; drop cleartext ones.
+                successes.removeIf(u -> !u.toLowerCase(java.util.Locale.US).startsWith("https://"));
+                if (successes.isEmpty()) {
+                    throw new Exception(pinMismatch);
                 }
             }
             if (successes.isEmpty()) {
