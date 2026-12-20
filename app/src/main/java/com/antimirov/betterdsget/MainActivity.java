@@ -139,6 +139,7 @@ public class MainActivity extends Activity {
 
     // Pending Intent / File Picker state
     private IncomingPayload queuedIntentPayload = null;
+    private int intentLoadGeneration = 0;
     private IncomingPayload[] activeAddDialogPayloadHolder = new IncomingPayload[]{null};
     private Runnable activeAddDialogRefreshCallback = null;
 
@@ -239,11 +240,12 @@ public class MainActivity extends Activity {
             }
         }
 
-        // Capture any cold-start magnet or .torrent file intent immediately
-        IncomingPayload initialPayload = TorrentIntentHelper.extractPayload(this, getIntent());
-        if (initialPayload != null) {
-            queuedIntentPayload = initialPayload;
-        }
+        // Capture any cold-start magnet or .torrent file intent. File reading
+        // happens off the UI thread (capped), so onCreate never blocks on an
+        // untrusted sender; the payload is queued and delivered once loaded
+        // and connected, whichever happens last.
+        queueIncomingIntent(getIntent());
+        bgExecutor.execute(() -> TorrentIntentHelper.cleanupLegacyTorrentCache(this));
 
         buildRootLayout();
         renderScreen(Screen.LOGIN);
@@ -287,12 +289,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        IncomingPayload payload = TorrentIntentHelper.extractPayload(this, intent);
-        if (payload != null) {
-            queuedIntentPayload = payload;
-            if (sessionManager.isConnected()) {
-                deliverQueuedIntent();
-            }
+        if (queueIncomingIntent(intent)) {
             return;
         }
         if (intent != null && intent.getBooleanExtra(SmartDownloadService.EXTRA_OPEN_TASKS, false)
@@ -347,15 +344,33 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_TORRENT_FILE && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
-            IncomingPayload picked = TorrentIntentHelper.readTorrentUri(this, uri);
-            if (picked != null) {
-                activeAddDialogPayloadHolder[0] = picked;
-                if (activeAddDialogRefreshCallback != null) {
-                    activeAddDialogRefreshCallback.run();
-                }
-            } else {
-                Toast.makeText(this, "Could not read selected .torrent file", Toast.LENGTH_LONG).show();
-            }
+            IncomingPayload[] holder = activeAddDialogPayloadHolder;
+            TorrentIntentHelper.readTorrentUriAsync(this, uri, bgExecutor,
+                    new TorrentIntentHelper.PayloadCallback() {
+                        @Override
+                        public void onPayload(IncomingPayload picked) {
+                            uiHandler.post(() -> {
+                                if (isFinishing() || isDestroyed()
+                                        || activeAddDialogPayloadHolder != holder) {
+                                    return;
+                                }
+                                holder[0] = picked;
+                                if (activeAddDialogRefreshCallback != null) {
+                                    activeAddDialogRefreshCallback.run();
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            uiHandler.post(() -> {
+                                if (!isFinishing() && !isDestroyed()) {
+                                    Toast.makeText(MainActivity.this, message,
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                    });
         }
     }
 
@@ -532,6 +547,51 @@ public class MainActivity extends Activity {
         if (queuedIntentPayload != null) {
             deliverQueuedIntent();
         }
+    }
+
+    /**
+     * Queues a magnet/.torrent intent for delivery. Returns true if the intent
+     * was recognised. A generation counter ensures a slow file load from an
+     * earlier intent cannot overwrite or deliver after a newer intent.
+     */
+    private boolean queueIncomingIntent(Intent intent) {
+        // Assigned after recognition below; callbacks deliver via uiHandler,
+        // so they always observe the assigned generation. Unrecognised
+        // intents (e.g. open-tasks) must not invalidate a pending load.
+        final int[] generationHolder = new int[1];
+        boolean handled = TorrentIntentHelper.extractPayloadAsync(this, intent, bgExecutor,
+                new TorrentIntentHelper.PayloadCallback() {
+                    @Override
+                    public void onPayload(IncomingPayload payload) {
+                        uiHandler.post(() -> {
+                            if (generationHolder[0] != intentLoadGeneration
+                                    || isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            queuedIntentPayload = payload;
+                            if (sessionManager != null && sessionManager.isConnected()) {
+                                deliverQueuedIntent();
+                            }
+                            // Otherwise onConnectedSuccess() delivers it after
+                            // session restore / manual login.
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        uiHandler.post(() -> {
+                            if (generationHolder[0] == intentLoadGeneration
+                                    && !isFinishing() && !isDestroyed()) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
+        if (handled) {
+            generationHolder[0] = ++intentLoadGeneration;
+        }
+        return handled;
     }
 
     private void deliverQueuedIntent() {

@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Security
 - **Encrypted credential storage** ([#10](https://github.com/antimirov/better-ds-get/issues/10)): The saved NAS password and session id are now encrypted at rest with an Android Keystore-backed AES-GCM key (existing plaintext values migrate automatically on first load), and the preferences file is excluded from cloud backup and device transfer. Credential deletion is flushed synchronously.
 
+### Fixed
+- **Safer .torrent intent handling** ([#11](https://github.com/antimirov/better-ds-get/issues/11)): .torrent files from other apps and the file picker are now read off the UI thread with a 20 MB cap and a bencode sanity check, so a huge or bogus file can no longer freeze or crash the app at startup; oversized/invalid files show an error instead. Magnet links are no longer logged in full (tracker passkeys) or URL-decoded as a whole (which corrupted encoded `dn=`/`tr=` values), and received torrents are no longer copied into the cache directory.
+
 ## [1.7.1] - 2026-12-20
 
 ### Fixed
