@@ -24,6 +24,10 @@ android {
 
     def envKeystore = System.getenv("BDG_KEYSTORE_FILE")
     def hasReleaseSigning = (envKeystore && file(envKeystore).exists()) || keystorePropsFile.exists()
+    // CI builds an unsigned APK in a secret-free job and signs it in a
+    // separate job that runs no repository code (see .github/workflows).
+    def unsignedRelease = project.hasProperty('bdg.unsignedRelease')
+    def allowDebugSignedRelease = project.hasProperty('bdg.allowDebugSignedRelease')
 
     signingConfigs {
         debug {
@@ -53,7 +57,23 @@ android {
             minifyEnabled = true
             shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            if (unsignedRelease) {
+                // No signing config: produces app-release-unsigned.apk for
+                // the CI sign job (zipalign + apksigner).
+            } else if (hasReleaseSigning) {
+                signingConfig = signingConfigs.release
+            } else if (allowDebugSignedRelease) {
+                signingConfig = signingConfigs.debug
+            } else if (gradle.startParameter.taskNames.any {
+                    it.toLowerCase().contains('releas') && !it.toLowerCase().contains('test') }) {
+                // Fail closed: never silently produce a "release" APK signed
+                // with the publicly known debug key. (Only when a release
+                // packaging task was requested, so plain `test` still works.)
+                throw new GradleException(
+                    'No release signing configured. Provide keystore.properties / BDG_KEYSTORE_FILE, ' +
+                    'or pass -Pbdg.unsignedRelease=true (CI signing) or ' +
+                    '-Pbdg.allowDebugSignedRelease=true (local debug-signed build).')
+            }
         }
         debug {
             signingConfig = signingConfigs.debug
