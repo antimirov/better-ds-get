@@ -2,20 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.7.2] - 2026-12-20
 
 ### Security
 - **Encrypted credential storage** ([#10](https://github.com/antimirov/better-ds-get/issues/10)): The saved NAS password and session id are now encrypted at rest with an Android Keystore-backed AES-GCM key (existing plaintext values migrate automatically on first load), and the preferences file is excluded from cloud backup and device transfer. Credential deletion is flushed synchronously.
+- **TLS certificate pinning instead of trust-all** ([#9](https://github.com/antimirov/better-ds-get/issues/9)): HTTPS connections now validate via the platform trust store when the certificate chain and hostname check out, and otherwise pin the NAS leaf certificate on first use (SHA-256, per host:port); a changed certificate is rejected with a "Trust new certificate" recovery prompt on the login screen instead of being silently accepted. Connection Info no longer claims "HTTPS / SECURE" — it shows `HTTPS`, `HTTPS (pinned cert)`, or `HTTP (cleartext)`.
+- **HTTPS by default for bare addresses** ([#14](https://github.com/antimirov/better-ds-get/issues/14)): typing a host without a scheme now defaults to `https://host:5001` instead of cleartext HTTP; explicit `:5000` still means HTTP, other ports default to HTTPS, and an explicit `http://` is honoured.
 
 ### Fixed
 - **Safer .torrent intent handling** ([#11](https://github.com/antimirov/better-ds-get/issues/11)): .torrent files from other apps and the file picker are now read off the UI thread with a 20 MB cap and a bencode sanity check, so a huge or bogus file can no longer freeze or crash the app at startup; oversized/invalid files show an error instead. Magnet links are no longer logged in full (tracker passkeys) or URL-decoded as a whole (which corrupted encoded `dn=`/`tr=` values), and received torrents are no longer copied into the cache directory.
-
-### Fixed
 - **BT Search start/stop races** ([#12](https://github.com/antimirov/better-ds-get/issues/12)): a failed search start no longer leaves the UI spinning on a dead task, stopping during start cleans up the just-created NAS search task instead of orphaning it, concurrent starts are serialized, and stale poll results cannot overwrite newer ones.
 - **Clear failed tasks** ([#13](https://github.com/antimirov/better-ds-get/issues/13)): now clears every failed status (e.g. out-of-space, invalid torrent, permission denied), not only generic errors.
-
-- **TLS certificate pinning instead of trust-all** ([#9](https://github.com/antimirov/better-ds-get/issues/9)): HTTPS connections now validate via the platform trust store when the certificate chain and hostname check out, and otherwise pin the NAS leaf certificate on first use (SHA-256, per host:port); a changed certificate is rejected with a "Trust new certificate" recovery prompt on the login screen instead of being silently accepted. Connection Info no longer claims "HTTPS / SECURE" — it shows `HTTPS`, `HTTPS (pinned cert)`, or `HTTP (cleartext)`.
-- **HTTPS by default for bare addresses** ([#14](https://github.com/antimirov/better-ds-get/issues/14)): typing a host without a scheme now defaults to `https://host:5001` instead of cleartext HTTP; explicit `:5000` still means HTTP, other ports default to HTTPS, and an explicit `http://` is honoured.
 
 ## [1.7.1] - 2026-12-20
 
