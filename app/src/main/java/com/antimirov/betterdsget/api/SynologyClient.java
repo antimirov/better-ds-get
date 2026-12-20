@@ -51,6 +51,7 @@ public class SynologyClient {
 
     private volatile String baseUrl = "";
     private volatile String sid = null;
+    private volatile int defaultTimeoutMs = DEFAULT_TIMEOUT_MS;
     private volatile boolean apisDiscovered = false;
     private final Map<String, ApiInfo> knownApis = new ConcurrentHashMap<>();
     private final Set<HttpURLConnection> activeConnections = ConcurrentHashMap.newKeySet();
@@ -60,7 +61,24 @@ public class SynologyClient {
     }
 
     public void setBaseUrl(String url) {
-        this.baseUrl = url != null ? url.trim().replaceAll("/+$", "") : "";
+        String normalized = url != null ? url.trim().replaceAll("/+$", "") : "";
+        if (!normalized.equals(this.baseUrl)) {
+            // A different endpoint is a different NAS (or a different route to it):
+            // the old session and API discovery must not leak across endpoints.
+            this.sid = null;
+            this.apisDiscovered = false;
+            this.knownApis.clear();
+        }
+        this.baseUrl = normalized;
+    }
+
+    public int getDefaultTimeoutMs() {
+        return defaultTimeoutMs;
+    }
+
+    /** Per-request connect/read timeout for discovery, login and default requests. */
+    public void setDefaultTimeoutMs(int timeoutMs) {
+        this.defaultTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
     }
 
     public String getBaseUrl() {
@@ -109,7 +127,7 @@ public class SynologyClient {
 
     public Map<String, ApiInfo> discoverApis() throws SynologyError, NetworkError {
         String url = baseUrl + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=all";
-        HttpResult http = executeHttp(url, "GET", null, null, DEFAULT_TIMEOUT_MS);
+        HttpResult http = executeHttp(url, "GET", null, null, defaultTimeoutMs);
         JSONObject json = parseJson(http);
 
         if (!json.optBoolean("success", false)) {
@@ -119,14 +137,14 @@ public class SynologyClient {
         }
 
         JSONObject data = json.optJSONObject("data");
-        knownApis.clear();
+        Map<String, ApiInfo> discovered = new ConcurrentHashMap<>();
         if (data != null) {
             Iterator<String> keys = data.keys();
             while (keys.hasNext()) {
                 String name = keys.next();
                 JSONObject info = data.optJSONObject(name);
                 if (info != null) {
-                    knownApis.put(name, new ApiInfo(
+                    discovered.put(name, new ApiInfo(
                             info.optString("path", "query.cgi"),
                             info.optInt("minVersion", 1),
                             info.optInt("maxVersion", 1)
@@ -134,8 +152,10 @@ public class SynologyClient {
                 }
             }
         }
+        knownApis.clear();
+        knownApis.putAll(discovered);
         apisDiscovered = true;
-        return knownApis;
+        return new ConcurrentHashMap<>(knownApis);
     }
 
     // ── Authentication ──────────────────────────────────────────────
@@ -152,6 +172,10 @@ public class SynologyClient {
         }
 
         int authVersion = Math.min(authInfo.maxVersion, 6);
+
+        // A fresh login must not carry the previous session id: DSM can reject
+        // or confuse a login that presents a stale/interrupted _sid.
+        this.sid = null;
 
         Map<String, String> params = new LinkedHashMap<>();
         params.put("account", account);
@@ -221,7 +245,7 @@ public class SynologyClient {
 
     public JSONObject request(String apiName, String method, int version, Map<String, String> params)
             throws SynologyError, NetworkError {
-        return request(apiName, method, version, params, DEFAULT_TIMEOUT_MS);
+        return request(apiName, method, version, params, defaultTimeoutMs);
     }
 
     public JSONObject request(String apiName, String method, int version, Map<String, String> params, int timeoutMs)
@@ -257,7 +281,7 @@ public class SynologyClient {
                 "POST",
                 "application/x-www-form-urlencoded; charset=UTF-8",
                 bodyBytes,
-                timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS
+                timeoutMs > 0 ? timeoutMs : defaultTimeoutMs
         );
 
         JSONObject json = parseJson(http);
