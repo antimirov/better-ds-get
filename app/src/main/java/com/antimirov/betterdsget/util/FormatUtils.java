@@ -124,18 +124,69 @@ public final class FormatUtils {
                 && !trimmed.toLowerCase(Locale.US).startsWith("http");
     }
 
+    /**
+     * Normalizes a user-typed direct NAS address to a URL.
+     *
+     * An explicit scheme is honoured as typed. Without one, HTTPS is the
+     * default so credentials are never sent in cleartext by accident:
+     * bare host -&gt; {@code https://host:5001}, explicit {@code :5000}
+     * (DSM's HTTP port) -&gt; {@code http://host:5000}, explicit
+     * {@code :5001} or any other port -&gt; {@code https://}. To use
+     * cleartext on a non-5000 port, type {@code http://} explicitly.
+     * IPv6 literals ({@code [::1]}, {@code [::1]:5000}, bare {@code ::1})
+     * and a trailing path are preserved.
+     */
     public static String normalizeDirectUrl(String input) {
         if (input == null) return "";
         String formatted = input.trim().replaceAll("/+$", "");
         if (formatted.isEmpty()) return "";
-        if (!formatted.matches("(?i)^https?://.*")) {
-            if (formatted.contains(":5001")) {
-                formatted = "https://" + formatted;
-            } else {
-                formatted = "http://" + formatted;
-            }
+        if (formatted.matches("(?i)^https?://.*")) {
+            return formatted;
         }
-        return formatted;
+
+        int slash = formatted.indexOf('/');
+        String authority = slash >= 0 ? formatted.substring(0, slash) : formatted;
+        String path = slash >= 0 ? formatted.substring(slash) : "";
+
+        String userInfo = "";
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) {
+            userInfo = authority.substring(0, at + 1);
+            authority = authority.substring(at + 1);
+        }
+        if (authority.isEmpty()) return "";
+
+        String host;
+        String port = null;
+        if (authority.startsWith("[")) {
+            int close = authority.indexOf(']');
+            if (close < 0) return "https://" + userInfo + authority + path;
+            host = authority.substring(0, close + 1);
+            String rest = authority.substring(close + 1);
+            if (rest.startsWith(":") && rest.length() > 1) {
+                port = rest.substring(1);
+            }
+        } else if (authority.indexOf(':') != authority.lastIndexOf(':')) {
+            // Bare IPv6 literal without brackets or port, e.g. ::1
+            host = "[" + authority + "]";
+        } else if (authority.contains(":")) {
+            int colon = authority.indexOf(':');
+            host = authority.substring(0, colon);
+            port = authority.substring(colon + 1);
+        } else {
+            host = authority;
+        }
+        if (host.isEmpty()) return "";
+
+        if (port == null || port.isEmpty()) {
+            return "https://" + userInfo + host + ":5001" + path;
+        }
+        if (!port.matches("\\d+")) {
+            // Not a numeric port (e.g. host:abc): don't invent one.
+            return "https://" + userInfo + host + ":" + port + path;
+        }
+        String scheme = "5000".equals(port) ? "http" : "https";
+        return scheme + "://" + userInfo + host + ":" + port + path;
     }
 
     public static String stripLeadingSlash(String path) {

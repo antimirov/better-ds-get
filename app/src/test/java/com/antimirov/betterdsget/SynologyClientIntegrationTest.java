@@ -174,18 +174,21 @@ public class SynologyClientIntegrationTest {
     }
 
     @Test
-    public void testConfigureTrustAllHttpsAndQuickConnectResolverSslWiring() throws Exception {
+    public void testConfigurePinnedHttpsAndQuickConnectResolverSslWiring() throws Exception {
         HttpsURLConnection httpsConn = (HttpsURLConnection) new URL("https://localhost:5001/webapi/query.cgi").openConnection();
-        SynologyClient.configureTrustAllHttps(httpsConn);
+        SynologyClient.configurePinnedHttps(httpsConn, null);
 
-        assertNotNull("Custom trust-all SSLSocketFactory must be installed", httpsConn.getSSLSocketFactory());
+        assertNotNull("Pinning SSLSocketFactory must be installed", httpsConn.getSSLSocketFactory());
+        // Identity is bound by the pinning trust manager (platform chain +
+        // hostname, or TOFU pin), so the verifier stays permissive for
+        // LAN-IP / QuickConnect addresses naming the DDNS host.
         assertTrue("HostnameVerifier must accept QuickConnect LAN/DDNS certificates",
                 httpsConn.getHostnameVerifier().verify("192-168-1-50.myqcid.direct.quickconnect.to", null));
 
         String qcResolverContent = new String(Files.readAllBytes(
                 new File("src/main/java/com/antimirov/betterdsget/api/QuickConnectResolver.java").toPath()));
-        assertTrue("QuickConnectResolver must configure trust-all HTTPS on HttpsURLConnection probes",
-                qcResolverContent.contains("SynologyClient.configureTrustAllHttps((HttpsURLConnection) conn)"));
+        assertTrue("QuickConnectResolver must configure pinned HTTPS on HttpsURLConnection probes",
+                qcResolverContent.contains("SynologyClient.configurePinnedHttps((HttpsURLConnection) conn, pinStore)"));
 
         String sessionMgrContent = new String(Files.readAllBytes(
                 new File("src/main/java/com/antimirov/betterdsget/api/SessionManager.java").toPath()));

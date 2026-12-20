@@ -46,6 +46,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.antimirov.betterdsget.TorrentIntentHelper.IncomingPayload;
+import com.antimirov.betterdsget.api.CertPinning;
 import com.antimirov.betterdsget.api.Models.BtSearchPage;
 import com.antimirov.betterdsget.api.Models.CreateTaskResult;
 import com.antimirov.betterdsget.api.Models.EngineStatus;
@@ -61,6 +62,7 @@ import com.antimirov.betterdsget.api.QuickConnectResolver;
 import com.antimirov.betterdsget.api.SearchController;
 import com.antimirov.betterdsget.api.SessionManager;
 import com.antimirov.betterdsget.api.SessionManager.ConnectionState;
+import com.antimirov.betterdsget.api.SynologyClient;
 import com.antimirov.betterdsget.api.SynologyError;
 import com.antimirov.betterdsget.service.SmartDownloadService;
 import com.antimirov.betterdsget.ui.AppDialogs;
@@ -835,12 +837,13 @@ public class MainActivity extends Activity {
             connectBtnText.setText("Connecting...");
 
             bgExecutor.execute(() -> {
+                String[] resolvedUrlHolder = new String[1];
                 try {
                     List<String> candidateUrls;
                     if (FormatUtils.isQuickConnectId(rawUrl)) {
                         uiHandler.post(() -> connectBtnText.setText("Resolving QuickConnect..."));
                         candidateUrls = QuickConnectResolver.resolveQuickConnectCandidates(rawUrl, status ->
-                                uiHandler.post(() -> connectBtnText.setText(status)));
+                                uiHandler.post(() -> connectBtnText.setText(status)), prefsStore);
                     } else {
                         candidateUrls = Collections.singletonList(FormatUtils.normalizeDirectUrl(rawUrl));
                     }
@@ -849,12 +852,19 @@ public class MainActivity extends Activity {
                     Exception lastError = null;
                     boolean connected = false;
                     for (String candidateUrl : candidateUrls) {
+                        resolvedUrlHolder[0] = candidateUrl;
                         try {
                             sessionManager.connect(candidateUrl, acc, pass, otpVal, true, rawUrl);
                             connected = true;
                             break;
                         } catch (Exception e) {
                             lastError = e;
+                            // Certificate pin mismatch: surface the recovery
+                            // dialog instead of trying the next candidate
+                            // (which could be a cleartext downgrade).
+                            if (SynologyClient.findPinMismatchMessage(e) != null) {
+                                throw e;
+                            }
                             // Wrong password / OTP will fail on every candidate.
                             if (e instanceof SynologyError
                                     && (((SynologyError) e).isAuthError()
@@ -888,6 +898,40 @@ public class MainActivity extends Activity {
                                             ? "The code you entered was incorrect. Please try again."
                                             : "This account requires two-factor authentication. Please enter the code from your authenticator app."
                             );
+                        } else if (SynologyClient.findPinMismatchMessage(e) != null) {
+                            // NAS certificate changed (renewal or MITM). Only an
+                            // explicit user decision clears the pin and retries;
+                            // auto-restore never does this silently.
+                            connectBtnText.setText(needsOtp ? "Verify & Connect" : "Connect to NAS");
+                            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                    .setTitle("NAS Certificate Changed")
+                                    .setMessage(SynologyClient.findPinMismatchMessage(e))
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Trust new certificate", (dialog, which) -> {
+                                        String hostKey = resolvedUrlHolder[0] != null
+                                                ? CertPinning.hostKeyForUrl(resolvedUrlHolder[0]) : null;
+                                        if (hostKey == null) {
+                                            // Resolution failed on a pin mismatch
+                                            // before a candidate was attempted:
+                                            // "Certificate pin mismatch for host:port: ..."
+                                            String msg = SynologyClient.findPinMismatchMessage(e);
+                                            java.util.regex.Matcher m = msg != null
+                                                    ? java.util.regex.Pattern.compile(
+                                                            "Certificate pin mismatch for ([^:\\s]+:\\d+)")
+                                                            .matcher(msg)
+                                                    : null;
+                                            if (m != null && m.find()) {
+                                                hostKey = m.group(1);
+                                            }
+                                        }
+                                        if (hostKey != null) {
+                                            prefsStore.clearPin(hostKey);
+                                        } else {
+                                            prefsStore.clearAllCertPins();
+                                        }
+                                        connectBtnContainer.performClick();
+                                    })
+                                    .show();
                         } else {
                             connectBtnText.setText(needsOtp ? "Verify & Connect" : "Connect to NAS");
                             showErrorAlert("Login Failed", e.getMessage() != null ? e.getMessage() : "Unknown error occurred");

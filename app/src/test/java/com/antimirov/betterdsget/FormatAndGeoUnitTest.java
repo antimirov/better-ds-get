@@ -100,6 +100,28 @@ public class FormatAndGeoUnitTest {
         assertEquals("https://192.168.1.100:5001", FormatUtils.normalizeDirectUrl("192.168.1.100:5001"));
         assertEquals("https://nas.example.com:5001", FormatUtils.normalizeDirectUrl("https://nas.example.com:5001///"));
 
+        // Secure default (#14): bare host gets HTTPS, never cleartext.
+        assertEquals("https://nas.example.com:5001", FormatUtils.normalizeDirectUrl("nas.example.com"));
+        assertEquals("https://192.168.1.100:5001", FormatUtils.normalizeDirectUrl("192.168.1.100"));
+        assertEquals("https://nas.local:5001", FormatUtils.normalizeDirectUrl("nas.local/"));
+        // Other explicit ports default to HTTPS; explicit scheme honoured.
+        assertEquals("https://nas.example.com:8443", FormatUtils.normalizeDirectUrl("nas.example.com:8443"));
+        assertEquals("http://nas.example.com:8443", FormatUtils.normalizeDirectUrl("http://nas.example.com:8443"));
+        assertEquals("http://nas.example.com:5001", FormatUtils.normalizeDirectUrl("http://nas.example.com:5001"));
+        // :50010 must not match the old ":5001" substring test.
+        assertEquals("https://nas.example.com:50010", FormatUtils.normalizeDirectUrl("nas.example.com:50010"));
+        assertEquals("https://nas.example.com:15001", FormatUtils.normalizeDirectUrl("nas.example.com:15001"));
+        // IPv6 literals.
+        assertEquals("https://[::1]:5001", FormatUtils.normalizeDirectUrl("[::1]"));
+        assertEquals("http://[::1]:5000", FormatUtils.normalizeDirectUrl("[::1]:5000"));
+        assertEquals("https://[::1]:5001", FormatUtils.normalizeDirectUrl("::1"));
+        assertEquals("https://[2001:db8::1]:8443", FormatUtils.normalizeDirectUrl("[2001:db8::1]:8443"));
+        // Path preserved, trailing slashes stripped.
+        assertEquals("https://nas.example.com:5001/dsm", FormatUtils.normalizeDirectUrl("nas.example.com/dsm/"));
+        assertEquals("http://nas.example.com:5000/dsm", FormatUtils.normalizeDirectUrl("nas.example.com:5000/dsm///"));
+        assertEquals("", FormatUtils.normalizeDirectUrl(""));
+        assertEquals("", FormatUtils.normalizeDirectUrl(null));
+
         assertEquals("volume1/downloads", FormatUtils.stripLeadingSlash("/volume1/downloads"));
         assertEquals("volume1/downloads", FormatUtils.stripLeadingSlash("volume1/downloads"));
         assertNull(FormatUtils.stripLeadingSlash(null));

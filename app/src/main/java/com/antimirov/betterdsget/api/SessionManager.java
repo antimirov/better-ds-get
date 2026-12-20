@@ -75,10 +75,8 @@ public class SessionManager {
     private long keepaliveIntervalMs = 2 * 60 * 1000L;
     private long baseRetryDelayMs = 1000L;
 
-    private volatile QuickConnectCandidateResolver quickConnectResolver =
-            QuickConnectResolver::resolveQuickConnectCandidates;
-    private volatile EndpointProbe endpointProbe =
-            url -> QuickConnectResolver.isReachable(url, SAVED_ENDPOINT_PROBE_TIMEOUT_MS);
+    private volatile QuickConnectCandidateResolver quickConnectResolver;
+    private volatile EndpointProbe endpointProbe;
     private volatile String lastRestoreError = null;
 
     private final List<StateListener> listeners = new CopyOnWriteArrayList<>();
@@ -92,6 +90,16 @@ public class SessionManager {
     public SessionManager(SynologyClient client, CredentialStore store) {
         this.client = client;
         this.store = store;
+        if (store instanceof CertPinStore) {
+            client.setCertPinStore((CertPinStore) store);
+        }
+        // Default resolution/probing thread the same pin store through
+        // QuickConnect candidate probes as the client uses for login.
+        this.quickConnectResolver = (id, listener) ->
+                QuickConnectResolver.resolveQuickConnectCandidates(
+                        id, listener, client.getCertPinStore());
+        this.endpointProbe = url -> QuickConnectResolver.isReachable(
+                url, SAVED_ENDPOINT_PROBE_TIMEOUT_MS, client.getCertPinStore());
     }
 
     public SynologyClient getClient() {
