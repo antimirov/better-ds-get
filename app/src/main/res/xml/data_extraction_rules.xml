@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The prefs file holds the (encrypted) NAS password and session id.
+  Exclude it from cloud backup and device-to-device transfer: credentials
+  must not leave the device, and the Android Keystore key that decrypts
+  them does not transfer either, so a restored copy would be useless.
+  Recent folders / task state in the same file are sacrificed with it.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="better_ds_get_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="better_ds_get_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

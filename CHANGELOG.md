@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Security
+- **Encrypted credential storage** ([#10](https://github.com/antimirov/better-ds-get/issues/10)): The saved NAS password and session id are now encrypted at rest with an Android Keystore-backed AES-GCM key (existing plaintext values migrate automatically on first load), and the preferences file is excluded from cloud backup and device transfer. Credential deletion is flushed synchronously.
+
 ## [1.7.1] - 2026-12-20
 
 ### Fixed

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pre-API-31 full-backup equivalent of data_extraction_rules.xml:
+  keep the credential-bearing prefs file out of backups.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="better_ds_get_prefs.xml" />
+</full-backup-content>
