@@ -10,12 +10,14 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -109,6 +111,7 @@ public class SessionManagerIntegrationTest {
         // triggering auto-relogin -> gets SID_2 -> retries listTasks and succeeds!
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": false, \"error\": { \"code\": 106 } }"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_2\" } }"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
         server.enqueue(new MockResponse().setResponseCode(200).setBody(
                 "{ \"success\": true, \"data\": { \"total\": 1, \"offset\": 0, \"tasks\": [{ \"id\": \"t1\", \"title\": \"Sample.mkv\", \"status\": \"downloading\" }] } }"
         ));
@@ -146,5 +149,88 @@ public class SessionManagerIntegrationTest {
         assertTrue(sessionManager.isConnected());
         assertEquals("SID_A", sessionManager.getClient().getSid());
     }
-}
 
+    /**
+     * Regression test for issue #5: the saved concrete endpoint is stale
+     * (probe fails), so restore must go straight to QuickConnect candidates
+     * instead of hanging on a full login against the stale address.
+     */
+    @Test
+    public void testRestoreFallsBackToQuickConnectWhenSavedEndpointStale() throws Exception {
+        String baseUrl = server.url("/").toString().replaceAll("/+$", "");
+        store.savedCreds = new StoredCredentials(
+                "https://192.0.2.10:5001", "expo", "pass123", "myquickconnect");
+        sessionManager.setEndpointProbe(url -> false);
+        sessionManager.setQuickConnectCandidateResolver(
+                (id, listener) -> Collections.singletonList(baseUrl));
+
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_QC\" } }"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
+
+        assertTrue(sessionManager.tryRestore());
+        assertTrue(sessionManager.isConnected());
+        assertEquals(baseUrl, store.savedCreds.url);
+        assertEquals("myquickconnect", store.savedCreds.originalAddress);
+    }
+
+    /**
+     * Regression test for issue #5: the first QuickConnect candidate logs in
+     * but getInfo drops (NetworkError). Restore must try the next candidate
+     * and must not persist the bad candidate as the saved URL.
+     */
+    @Test
+    public void testRestoreTriesNextCandidateWhenGetInfoFails() throws Exception {
+        MockWebServer badServer = new MockWebServer();
+        badServer.start();
+        try {
+            String badUrl = badServer.url("/").toString().replaceAll("/+$", "");
+            String goodUrl = server.url("/").toString().replaceAll("/+$", "");
+            store.savedCreds = new StoredCredentials(
+                    "https://192.0.2.10:5001", "expo", "pass123", "myquickconnect");
+            sessionManager.setEndpointProbe(url -> false);
+            sessionManager.setQuickConnectCandidateResolver(
+                    (id, listener) -> Arrays.asList(badUrl, goodUrl));
+
+            // Bad candidate: discovery + login OK, getInfo connection drops.
+            badServer.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+            badServer.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_BAD\" } }"));
+            badServer.enqueue(new MockResponse().setSocketPolicy(
+                    okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START));
+
+            // Good candidate: full discovery + login + getInfo.
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_GOOD\" } }"));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
+
+            assertTrue(sessionManager.tryRestore());
+            assertTrue(sessionManager.isConnected());
+            assertEquals("SID_GOOD", sessionManager.getClient().getSid());
+            // Only the validated endpoint is persisted.
+            assertEquals(goodUrl, store.savedCreds.url);
+        } finally {
+            badServer.shutdown();
+        }
+    }
+
+    /** Auth failures must not be retried against every candidate. */
+    @Test
+    public void testRestoreStopsOnAuthFailure() throws Exception {
+        String baseUrl = server.url("/").toString().replaceAll("/+$", "");
+        store.savedCreds = new StoredCredentials(
+                "https://192.0.2.10:5001", "expo", "wrongpass", "myquickconnect");
+        sessionManager.setEndpointProbe(url -> false);
+        sessionManager.setQuickConnectCandidateResolver(
+                (id, listener) -> Arrays.asList(baseUrl, baseUrl));
+
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(
+                "{ \"success\": false, \"error\": { \"code\": 400 } }"));
+
+        assertFalse(sessionManager.tryRestore());
+        assertFalse(sessionManager.isConnected());
+        assertNotNull(sessionManager.getLastRestoreError());
+        // Discovery + exactly one login attempt.
+        assertEquals(2, server.getRequestCount());
+    }
+}

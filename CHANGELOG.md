@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.1] - 2026-12-20
+
+### Fixed
+- **Slow / failing session restore** ([#5](https://github.com/antimirov/better-ds-get/issues/5)): Restore no longer attempts a full login against the stale saved LAN/WAN/relay endpoint (which hung under "Authorizing session..." for the whole timeout before QuickConnect was consulted). The saved endpoint is now trusted only after a short reachability probe, QuickConnect resolution returns ordered candidates that are tried until one fully connects (with one re-resolution retry), `getInfo` network failures correctly trigger fallback instead of dropping to the Login screen, credentials are persisted only after the endpoint validates, and a failed restore now shows the error. Manual Connect likewise tries QuickConnect candidates in order.
+
 ## [1.7.0] - 2026-12-19
 
 ### Added

@@ -10,9 +10,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
@@ -47,7 +50,22 @@ public class QuickConnectResolver {
         return resolveQuickConnect(quickConnectId, relayUrl, null);
     }
 
+    /**
+     * Like {@link #resolveQuickConnect(String, ProgressListener)} but returns every
+     * endpoint that answered the probe, in preference order (LAN before WAN/DDNS,
+     * HTTPS before HTTP, direct before relay), so callers can fall back to the next
+     * candidate when the first one cannot sustain a full login.
+     */
+    public static List<String> resolveQuickConnectCandidates(String quickConnectId, ProgressListener listener) throws Exception {
+        return resolveCandidates(quickConnectId, QUICKCONNECT_API_URL, listener, true);
+    }
+
     public static String resolveQuickConnect(String quickConnectId, String relayUrl, ProgressListener listener) throws Exception {
+        return resolveCandidates(quickConnectId, relayUrl, listener, false).get(0);
+    }
+
+    private static List<String> resolveCandidates(String quickConnectId, String relayUrl,
+                                                  ProgressListener listener, boolean collectAll) throws Exception {
         if (quickConnectId == null || quickConnectId.trim().isEmpty()) {
             throw new IllegalArgumentException("Invalid QuickConnect ID");
         }
@@ -79,7 +97,9 @@ public class QuickConnectResolver {
         if (!directCandidates.isEmpty()) {
             notifyStatus(listener, "Probing direct LAN / WAN addresses...");
             try {
-                return probeUrls(directCandidates, DIRECT_PROBE_TIMEOUT_MS);
+                return collectAll
+                        ? probeUrlsAll(directCandidates, DIRECT_PROBE_TIMEOUT_MS)
+                        : Collections.singletonList(probeUrls(directCandidates, DIRECT_PROBE_TIMEOUT_MS));
             } catch (Exception ignored) {
                 // Direct/port-forwarded endpoints unreachable — fall through to QuickConnect Relay
             }
@@ -90,7 +110,9 @@ public class QuickConnectResolver {
         if (!relayCandidates.isEmpty()) {
             notifyStatus(listener, "Connecting via QuickConnect Relay...");
             try {
-                return probeUrls(relayCandidates, RELAY_PROBE_TIMEOUT_MS);
+                return collectAll
+                        ? probeUrlsAll(relayCandidates, RELAY_PROBE_TIMEOUT_MS)
+                        : Collections.singletonList(probeUrls(relayCandidates, RELAY_PROBE_TIMEOUT_MS));
             } catch (Exception ignored) {
                 // Existing relay endpoint stale or unreachable — request a fresh tunnel below
             }
@@ -119,7 +141,9 @@ public class QuickConnectResolver {
             if (tunnelData.optInt("errno", -1) == 0) {
                 List<String> freshRelayCandidates = extractRelayCandidates(tunnelData.optJSONObject("service"));
                 if (!freshRelayCandidates.isEmpty()) {
-                    return probeUrls(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS);
+                    return collectAll
+                            ? probeUrlsAll(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS)
+                            : Collections.singletonList(probeUrls(freshRelayCandidates, RELAY_PROBE_TIMEOUT_MS));
                 }
             }
         } catch (Exception ignored) {
@@ -226,62 +250,111 @@ public class QuickConnectResolver {
         return new ArrayList<>(candidates);
     }
 
+    /** Short reachability probe for a single already-known endpoint. */
+    public static boolean isReachable(String url, int timeoutMs) {
+        try {
+            probeOne(url, timeoutMs);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String probeOne(String candidate, int timeoutMs) throws Exception {
+        String cleanUrl = candidate.replaceAll("/+$", "");
+        String pingUrl = cleanUrl + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth";
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(pingUrl).openConnection();
+            if (conn instanceof HttpsURLConnection) {
+                SynologyClient.configureTrustAllHttps((HttpsURLConnection) conn);
+            }
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() == 200) {
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                }
+                JSONObject json = new JSONObject(sb.toString());
+                if (json.optBoolean("success", false)) {
+                    return cleanUrl;
+                }
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        throw new Exception("Probe failed for " + cleanUrl);
+    }
+
     public static String probeUrls(List<String> urls, int timeoutMs) throws Exception {
+        List<String> winners = probeUrlsInternal(urls, timeoutMs, false);
+        return winners.get(0);
+    }
+
+    /**
+     * Probes all candidates in parallel and returns every success in the original
+     * (preference) order. After the first success it waits only a short grace
+     * period for near-simultaneous successes, so the happy path stays fast while
+     * still yielding fallbacks.
+     */
+    public static List<String> probeUrlsAll(List<String> urls, int timeoutMs) throws Exception {
+        return probeUrlsInternal(urls, timeoutMs, true);
+    }
+
+    private static final long PROBE_GRACE_MS = 750L;
+
+    private static List<String> probeUrlsInternal(List<String> urls, int timeoutMs, boolean collectAll) throws Exception {
         if (urls == null || urls.isEmpty()) {
             throw new Exception("No URLs to probe.");
         }
         ExecutorService executor = Executors.newFixedThreadPool(Math.min(urls.size(), 8));
         CompletionService<String> completionService = new ExecutorCompletionService<>(executor);
         List<Future<String>> futures = new ArrayList<>();
+        Map<String, Integer> preference = new ConcurrentHashMap<>();
+        for (int i = 0; i < urls.size(); i++) {
+            preference.put(urls.get(i).replaceAll("/+$", ""), i);
+        }
 
         try {
             for (String candidate : urls) {
-                futures.add(completionService.submit(() -> {
-                    String cleanUrl = candidate.replaceAll("/+$", "");
-                    String pingUrl = cleanUrl + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth";
-                    HttpURLConnection conn = null;
-                    try {
-                        conn = (HttpURLConnection) new URL(pingUrl).openConnection();
-                        if (conn instanceof HttpsURLConnection) {
-                            SynologyClient.configureTrustAllHttps((HttpsURLConnection) conn);
-                        }
-                        conn.setConnectTimeout(timeoutMs);
-                        conn.setReadTimeout(timeoutMs);
-                        conn.setRequestMethod("GET");
-                        if (conn.getResponseCode() == 200) {
-                            StringBuilder sb = new StringBuilder();
-                            try (BufferedReader r = new BufferedReader(
-                                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                                String line;
-                                while ((line = r.readLine()) != null) sb.append(line);
-                            }
-                            JSONObject json = new JSONObject(sb.toString());
-                            if (json.optBoolean("success", false)) {
-                                return cleanUrl;
-                            }
-                        }
-                    } finally {
-                        if (conn != null) conn.disconnect();
-                    }
-                    throw new Exception("Probe failed for " + cleanUrl);
-                }));
+                futures.add(completionService.submit(() -> probeOne(candidate, timeoutMs)));
             }
 
+            List<String> successes = new ArrayList<>();
             long deadline = System.currentTimeMillis() + timeoutMs;
             for (int i = 0; i < urls.size(); i++) {
-                long remaining = Math.max(100, deadline - System.currentTimeMillis());
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
                 Future<String> completed = completionService.poll(remaining, TimeUnit.MILLISECONDS);
                 if (completed == null) break;
                 try {
                     String winner = completed.get();
                     if (winner != null) {
-                        return winner;
+                        successes.add(winner);
+                        if (!collectAll) {
+                            return successes;
+                        }
+                        if (successes.size() == 1) {
+                            // Collect near-simultaneous fallbacks, then stop waiting
+                            // on black-holed candidates.
+                            deadline = Math.min(deadline, System.currentTimeMillis() + PROBE_GRACE_MS);
+                        }
                     }
                 } catch (Exception ignored) {
                     // Try next completed probe
                 }
             }
-            throw new Exception("Could not reach the NAS on any of the resolved QuickConnect addresses. Ensure it is powered on and accessible.");
+            if (successes.isEmpty()) {
+                throw new Exception("Could not reach the NAS on any of the resolved QuickConnect addresses. Ensure it is powered on and accessible.");
+            }
+            successes.sort((a, b) -> Integer.compare(
+                    preference.getOrDefault(a, Integer.MAX_VALUE),
+                    preference.getOrDefault(b, Integer.MAX_VALUE)));
+            return successes;
         } finally {
             for (Future<String> f : futures) {
                 f.cancel(true);
@@ -290,4 +363,3 @@ public class QuickConnectResolver {
         }
     }
 }
-

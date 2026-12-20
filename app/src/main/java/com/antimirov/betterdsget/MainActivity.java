@@ -272,6 +272,12 @@ public class MainActivity extends Activity {
                     onConnectedSuccess();
                 } else {
                     renderScreen(Screen.LOGIN);
+                    String restoreError = sessionManager.getLastRestoreError();
+                    if (restoreError != null && !restoreError.isEmpty()) {
+                        Toast.makeText(this,
+                                "Couldn't restore session: " + restoreError,
+                                Toast.LENGTH_LONG).show();
+                    }
                 }
             });
         });
@@ -317,6 +323,9 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
         bgExecutor.shutdownNow();
+        if (sessionManager != null) {
+            sessionManager.close();
+        }
         super.onDestroy();
     }
 
@@ -767,17 +776,36 @@ public class MainActivity extends Activity {
 
             bgExecutor.execute(() -> {
                 try {
-                    String finalUrl;
+                    List<String> candidateUrls;
                     if (FormatUtils.isQuickConnectId(rawUrl)) {
                         uiHandler.post(() -> connectBtnText.setText("Resolving QuickConnect..."));
-                        finalUrl = QuickConnectResolver.resolveQuickConnect(rawUrl, status ->
+                        candidateUrls = QuickConnectResolver.resolveQuickConnectCandidates(rawUrl, status ->
                                 uiHandler.post(() -> connectBtnText.setText(status)));
                     } else {
-                        finalUrl = FormatUtils.normalizeDirectUrl(rawUrl);
+                        candidateUrls = Collections.singletonList(FormatUtils.normalizeDirectUrl(rawUrl));
                     }
 
                     uiHandler.post(() -> connectBtnText.setText("Authorizing..."));
-                    sessionManager.connect(finalUrl, acc, pass, otpVal, true, rawUrl);
+                    Exception lastError = null;
+                    boolean connected = false;
+                    for (String candidateUrl : candidateUrls) {
+                        try {
+                            sessionManager.connect(candidateUrl, acc, pass, otpVal, true, rawUrl);
+                            connected = true;
+                            break;
+                        } catch (Exception e) {
+                            lastError = e;
+                            // Wrong password / OTP will fail on every candidate.
+                            if (e instanceof SynologyError
+                                    && (((SynologyError) e).isAuthError()
+                                    || ((SynologyError) e).isOtpRequired())) {
+                                throw e;
+                            }
+                        }
+                    }
+                    if (!connected) {
+                        throw lastError != null ? lastError : new Exception("Could not reach the NAS");
+                    }
 
                     uiHandler.post(() -> {
                         needsOtp = false;
