@@ -2,6 +2,9 @@ package com.antimirov.betterdsget.util;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Log;
 
 import com.antimirov.betterdsget.api.Models.StoredCredentials;
 import com.antimirov.betterdsget.api.SessionManager.CredentialStore;
@@ -9,12 +12,33 @@ import com.antimirov.betterdsget.api.SessionManager.CredentialStore;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.List;
+
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
 
 /**
  * Android SharedPreferences implementation of {@link CredentialStore},
  * plus helpers for recent destination folders and background task state.
+ *
+ * The NAS password and session id are encrypted at rest with an Android
+ * Keystore-backed AES-GCM key (see {@link SecretCrypto}); URL, account and
+ * the typed QuickConnect address stay plaintext so the login form can still
+ * be prefilled if the key is ever lost. The whole prefs file is excluded
+ * from cloud backup and device transfer (res/xml/data_extraction_rules.xml
+ * and backup_rules.xml), since the Keystore key does not transfer anyway.
+ *
+ * Migration/failure behaviour (never crash, never silently lose the login):
+ * - Legacy plaintext password/SID values load as-is and are immediately
+ *   re-saved encrypted.
+ * - If the Keystore is unavailable when saving, the value falls back to
+ *   plaintext in this MODE_PRIVATE, backup-excluded file rather than
+ *   dropping the saved login; the next successful save encrypts it.
+ * - If an encrypted value cannot be decrypted (key invalidated/lost),
+ *   credentials load with an empty password (URL/account preserved for
+ *   prefill, user re-enters the password) and the SID loads as null.
  */
 public class AndroidPrefsStore implements CredentialStore {
     private static final String PREFS_NAME = "better_ds_get_prefs";
@@ -24,6 +48,8 @@ public class AndroidPrefsStore implements CredentialStore {
     private static final String KEY_RECENT_FOLDERS = "recent_folders";
     private static final String KEY_LAST_INTERACTION = "last_interaction_time";
     private static final String KEY_LAST_KNOWN_TASKS = "last_known_tasks";
+    private static final String KEYSTORE_ALIAS = "better_ds_get_creds_key";
+    private static final String TAG = "AndroidPrefsStore";
 
     private final SharedPreferences prefs;
 
@@ -38,7 +64,7 @@ public class AndroidPrefsStore implements CredentialStore {
             JSONObject obj = new JSONObject();
             obj.put("url", credentials.url);
             obj.put("account", credentials.account);
-            obj.put("password", credentials.password);
+            obj.put("password", encryptSecret(credentials.password));
             obj.put("originalAddress", credentials.originalAddress);
             prefs.edit().putString(KEY_CREDS, obj.toString()).apply();
         } catch (Exception ignored) {}
@@ -50,12 +76,19 @@ public class AndroidPrefsStore implements CredentialStore {
         if (raw == null || raw.isEmpty()) return null;
         try {
             JSONObject obj = new JSONObject(raw);
-            return new StoredCredentials(
+            String storedPassword = obj.optString("password", "");
+            String password = decryptSecret(storedPassword);
+            StoredCredentials credentials = new StoredCredentials(
                     obj.optString("url", ""),
                     obj.optString("account", ""),
-                    obj.optString("password", ""),
+                    password != null ? password : "",
                     obj.optString("originalAddress", "")
             );
+            if (password != null && !password.isEmpty() && !SecretCrypto.isEncrypted(storedPassword)) {
+                // Legacy plaintext: re-save encrypted right away.
+                saveCredentials(credentials);
+            }
+            return credentials;
         } catch (Exception e) {
             return null;
         }
@@ -63,15 +96,17 @@ public class AndroidPrefsStore implements CredentialStore {
 
     @Override
     public void clearCredentials() {
-        prefs.edit().remove(KEY_CREDS).apply();
+        // commit(), not apply(): credential deletion must be flushed to disk
+        // before we return, not whenever the async writer gets to it.
+        prefs.edit().remove(KEY_CREDS).commit();
     }
 
     @Override
     public void saveActiveSession(String nasUrl, String sid) {
         prefs.edit()
                 .putString(KEY_ACTIVE_URL, nasUrl)
-                .putString(KEY_ACTIVE_SID, sid)
-                .apply();
+                .putString(KEY_ACTIVE_SID, encryptSecret(sid))
+                .commit();
     }
 
     @Override
@@ -79,7 +114,7 @@ public class AndroidPrefsStore implements CredentialStore {
         prefs.edit()
                 .remove(KEY_ACTIVE_URL)
                 .remove(KEY_ACTIVE_SID)
-                .apply();
+                .commit();
     }
 
     public String getActiveNasUrl() {
@@ -87,7 +122,95 @@ public class AndroidPrefsStore implements CredentialStore {
     }
 
     public String getActiveSid() {
-        return prefs.getString(KEY_ACTIVE_SID, null);
+        String stored = prefs.getString(KEY_ACTIVE_SID, null);
+        if (stored == null || stored.isEmpty()) return stored;
+        String sid = decryptSecret(stored);
+        if (sid != null && !SecretCrypto.isEncrypted(stored)) {
+            // Legacy plaintext SID: re-save encrypted right away.
+            saveActiveSession(getActiveNasUrl(), sid);
+        }
+        return sid;
+    }
+
+    // ── Secret encryption (Keystore-backed AES-GCM) ───────────────
+
+    private String encryptSecret(String plaintext) {
+        if (plaintext == null || plaintext.isEmpty()) return plaintext;
+        try {
+            return SecretCrypto.encrypt(getOrCreateKey(), plaintext);
+        } catch (Exception e) {
+            if (isInvalidKey(e)) {
+                // Key invalidated (e.g. lock-screen/keystore reset): drop it
+                // and retry once with a fresh key. Values encrypted under the
+                // old key are already undecryptable at this point.
+                try {
+                    deleteKey();
+                    return SecretCrypto.encrypt(getOrCreateKey(), plaintext);
+                } catch (Exception retryError) {
+                    e = retryError;
+                }
+            }
+            // Keystore unavailable: keep the saved login working in this
+            // MODE_PRIVATE, backup-excluded file; a later save retries
+            // encryption. Never log the value itself.
+            Log.w(TAG, "Could not encrypt secret, storing plaintext fallback", e);
+            return plaintext;
+        }
+    }
+
+    /** Returns plaintext, or null if an encrypted value cannot be decrypted. */
+    private String decryptSecret(String stored) {
+        if (stored == null || stored.isEmpty() || !SecretCrypto.isEncrypted(stored)) {
+            return stored;
+        }
+        try {
+            return SecretCrypto.decrypt(getOrCreateKey(), stored);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not decrypt stored secret (key lost/invalidated?)", e);
+            if (isInvalidKey(e)) {
+                // Remove the dead key so the next save creates a fresh one
+                // instead of falling back to plaintext forever.
+                try {
+                    deleteKey();
+                } catch (Exception ignored) {}
+            }
+            return null;
+        }
+    }
+
+    private static boolean isInvalidKey(Throwable e) {
+        while (e != null) {
+            if (e instanceof java.security.InvalidKeyException) return true;
+            e = e.getCause();
+        }
+        return false;
+    }
+
+    private void deleteKey() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        keyStore.deleteEntry(KEYSTORE_ALIAS);
+    }
+
+    private SecretKey getOrCreateKey() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        if (keyStore.containsAlias(KEYSTORE_ALIAS)) {
+            return (SecretKey) keyStore.getKey(KEYSTORE_ALIAS, null);
+        }
+        KeyGenerator generator = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                // No user-auth requirement: session restore and the
+                // foreground service must work without a lock-screen prompt,
+                // and auth-bound keys are invalidated on lock changes.
+                .build());
+        return generator.generateKey();
     }
 
     public List<String> getRecentFolders() {
