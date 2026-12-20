@@ -20,9 +20,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * High-level API for Synology Download Station (supporting both legacy DS1 and modern DS2 APIs).
@@ -64,6 +66,29 @@ public class DownloadStation {
         STATUS_MAP.put(114, "http_max_task");
         STATUS_MAP.put(115, "bad_request");
         STATUS_MAP.put(116, "need_unzip_password");
+    }
+
+    /**
+     * Every status name mapped from a numeric DS2 error code (100-116).
+     * Note most do not start with "error" (e.g. destination_is_out_of_space,
+     * torrent_invalid), so prefix matching alone misses them.
+     */
+    public static final Set<String> ERROR_STATUSES = buildErrorStatuses();
+
+    private static Set<String> buildErrorStatuses() {
+        Set<String> statuses = new HashSet<>();
+        for (Map.Entry<Integer, String> e : STATUS_MAP.entrySet()) {
+            if (e.getKey() >= 100 && e.getKey() <= 116) {
+                statuses.add(e.getValue());
+            }
+        }
+        return Collections.unmodifiableSet(statuses);
+    }
+
+    /** True for any failed-task status, numeric-mapped or legacy {@code error_*}. */
+    public static boolean isErrorStatus(String status) {
+        return status != null
+                && (ERROR_STATUSES.contains(status) || status.startsWith("error_"));
     }
 
     public DownloadStation(SynologyClient client) {
@@ -423,7 +448,9 @@ public class DownloadStation {
         TaskListResult all = listTasks(0, -1, Collections.emptyList(), 15000);
         List<String> finishedIds = new ArrayList<>();
         for (TaskItem t : all.tasks) {
-            if ("finished".equals(t.status)) {
+            // Only "finished": a seeding task has completed downloading but
+            // is still active and must not be cleared here.
+            if ("finished".equals(t.status) && t.id != null && !t.id.isEmpty()) {
                 finishedIds.add(t.id);
             }
         }
@@ -437,7 +464,7 @@ public class DownloadStation {
         TaskListResult all = listTasks(0, -1, Collections.emptyList(), 15000);
         List<String> errorIds = new ArrayList<>();
         for (TaskItem t : all.tasks) {
-            if ("error".equals(t.status) || (t.status != null && t.status.startsWith("error_"))) {
+            if (isErrorStatus(t.status) && t.id != null && !t.id.isEmpty()) {
                 errorIds.add(t.id);
             }
         }
