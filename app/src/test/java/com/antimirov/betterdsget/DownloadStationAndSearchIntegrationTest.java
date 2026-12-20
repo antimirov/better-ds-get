@@ -49,6 +49,7 @@ public class DownloadStationAndSearchIntegrationTest {
                 "SYNO.DownloadStation2.Task.List.Polling": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 2 },
                 "SYNO.DownloadStation2.Settings.BTSearch": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 1 },
                 "SYNO.DownloadStation2.Settings.BT": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 1 },
+                "SYNO.DownloadStation.Task": { "path": "DownloadStation/task.cgi", "minVersion": 1, "maxVersion": 3 },
                 "SYNO.DownloadStation.Info": { "path": "DownloadStation/info.cgi", "minVersion": 1, "maxVersion": 2 },
                 "SYNO.DownloadStation.BTSearch": { "path": "DownloadStation/btsearch.cgi", "minVersion": 1, "maxVersion": 1 }
               }
@@ -248,5 +249,42 @@ public class DownloadStationAndSearchIntegrationTest {
         assertTrue(bodyLegacyErr.contains("api=SYNO.DownloadStation.Info"));
         assertTrue(bodyLegacyErr.contains("method=getconfig"));
     }
-}
 
+    /** Issue #13: numeric DS2 error statuses (100-116) must all be cleared. */
+    @Test
+    public void testClearErrorTasksNumericStatuses() throws Exception {
+        String listJson = """
+                {
+                  "success": true,
+                  "data": {
+                    "total": 6,
+                    "offset": 0,
+                    "tasks": [
+                      { "id": "t_error", "title": "a", "status": 100 },
+                      { "id": "t_network", "title": "b", "status": 101 },
+                      { "id": "t_space", "title": "c", "status": 104 },
+                      { "id": "t_invalid", "title": "d", "status": 107 },
+                      { "id": "t_downloading", "title": "e", "status": 2 },
+                      { "id": "t_seeding", "title": "f", "status": 8 }
+                    ]
+                  }
+                }
+                """;
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(listJson));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true }"));
+
+        int cleared = ds.clearErrorTasks();
+        assertEquals(4, cleared);
+
+        server.takeRequest(); // consume list
+        RecordedRequest deleteReq = server.takeRequest();
+        String deleteBody = URLDecoder.decode(deleteReq.getBody().readUtf8(), StandardCharsets.UTF_8.name());
+        assertTrue(deleteBody.contains("method=delete"));
+        assertTrue(deleteBody.contains("t_error"));
+        assertTrue(deleteBody.contains("t_network"));
+        assertTrue("destination_is_out_of_space must be cleared", deleteBody.contains("t_space"));
+        assertTrue("torrent_invalid must be cleared", deleteBody.contains("t_invalid"));
+        assertFalse(deleteBody.contains("t_downloading"));
+        assertFalse(deleteBody.contains("t_seeding"));
+    }
+}

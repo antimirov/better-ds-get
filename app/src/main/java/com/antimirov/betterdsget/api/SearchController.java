@@ -18,6 +18,20 @@ import java.util.Map;
  */
 public class SearchController {
     private final DownloadStation ds;
+    /** Serializes startSearch calls so concurrent starts cannot orphan NAS tasks. */
+    private final Object startLock = new Object();
+    /** Serializes module loading without blocking stopSearch on network I/O. */
+    private final Object modulesLock = new Object();
+    /**
+     * Bumped by every startSearch claim and by stopSearch. An in-flight start
+     * whose generation no longer matches was stopped/superseded while the NAS
+     * request was outstanding: it must clean up the task it created instead
+     * of adopting it.
+     */
+    private long generation = 0;
+    /** Monotonic poll sequence; a slower earlier poll must not overwrite a newer one. */
+    private long pollSequence = 0;
+    private long appliedPollSequence = 0;
     private String keyword = "";
     private String activeTaskId = null;
     private boolean searching = false;
@@ -33,16 +47,21 @@ public class SearchController {
         this.ds = ds;
     }
 
-    public synchronized List<SearchModule> loadModules() throws SynologyError, NetworkError {
-        List<SearchModule> loaded = ds.btSearchGetModules();
-        this.modules = new ArrayList<>(loaded);
-        List<SearchModule> enabled = getEnabledModules();
-        List<EngineStatus> statuses = new ArrayList<>();
-        for (SearchModule m : enabled) {
-            statuses.add(new EngineStatus(m.id, m.title, "waiting", 0));
+    public List<SearchModule> loadModules() throws SynologyError, NetworkError {
+        synchronized (modulesLock) {
+            // Network fetch outside the state lock so stopSearch()/getters
+            // are not blocked behind it.
+            List<SearchModule> loaded = ds.btSearchGetModules();
+            synchronized (this) {
+                this.modules = new ArrayList<>(loaded);
+                List<EngineStatus> statuses = new ArrayList<>();
+                for (SearchModule m : getEnabledModules()) {
+                    statuses.add(new EngineStatus(m.id, m.title, "waiting", 0));
+                }
+                this.engineStatuses = statuses;
+            }
+            return loaded;
         }
-        this.engineStatuses = statuses;
-        return loaded;
     }
 
     public synchronized List<SearchModule> getEnabledModules() {
@@ -58,6 +77,16 @@ public class SearchController {
     /**
      * Cleans up any previous search task first (preventing the NAS repeated-search 0-result bug),
      * initializes per-engine statuses for enabled modules only, and starts a new search with module="enabled".
+     *
+     * Single-flight: concurrent calls are serialized, so each start cleans up the
+     * previous start's task before creating its own — no orphaned NAS tasks and
+     * keyword/results always belong to the adopted task. If stopSearch() runs
+     * while the start request is in flight, the just-created task is cleaned up
+     * and not adopted; this method then returns {@code null}. On any failure the
+     * controller is reset (not searching, finished, no active task) before the
+     * exception propagates.
+     *
+     * @return the new NAS search task id, or {@code null} if stopped mid-start
      */
     public String startSearch(String query) throws SynologyError, NetworkError {
         if (query == null || query.trim().isEmpty()) {
@@ -65,68 +94,116 @@ public class SearchController {
         }
         String cleanQuery = query.trim();
 
-        String oldTaskId;
-        synchronized (this) {
-            if (modules.isEmpty()) {
+        synchronized (startLock) {
+            boolean modulesEmpty;
+            synchronized (this) {
+                modulesEmpty = modules.isEmpty();
+            }
+            if (modulesEmpty) {
                 try {
                     loadModules();
                 } catch (Exception ignored) {}
             }
-            oldTaskId = this.activeTaskId;
-            this.keyword = cleanQuery;
-            this.searching = true;
-            this.finished = false;
-            this.rawResults = new ArrayList<>();
 
-            List<SearchModule> enabled = getEnabledModules();
-            List<EngineStatus> initStatuses = new ArrayList<>();
-            for (SearchModule m : enabled) {
-                initStatuses.add(new EngineStatus(m.id, m.title, "searching", 0));
-            }
-            this.engineStatuses = initStatuses;
-        }
-
-        // Crucial: await cleanup of previous search task BEFORE starting a new one
-        if (oldTaskId != null && !oldTaskId.isEmpty()) {
-            try {
-                ds.btSearchClean(oldTaskId);
-            } catch (Exception ignored) {}
-        }
-
-        String newTaskId = ds.btSearchStart(cleanQuery, "enabled");
-        if (newTaskId == null || newTaskId.isEmpty()) {
+            final long gen;
+            final String oldTaskId;
             synchronized (this) {
-                this.searching = false;
-                this.finished = true;
-            }
-            throw new SynologyError("Failed to start search task", -1);
-        }
+                gen = ++generation;
+                oldTaskId = this.activeTaskId;
+                this.activeTaskId = null;
+                this.keyword = cleanQuery;
+                this.searching = true;
+                this.finished = false;
+                this.rawResults = new ArrayList<>();
+                this.appliedPollSequence = this.pollSequence;
 
-        synchronized (this) {
-            this.activeTaskId = newTaskId;
+                List<EngineStatus> initStatuses = new ArrayList<>();
+                for (SearchModule m : getEnabledModules()) {
+                    initStatuses.add(new EngineStatus(m.id, m.title, "searching", 0));
+                }
+                this.engineStatuses = initStatuses;
+            }
+
+            try {
+                // Crucial: await cleanup of previous search task BEFORE starting a new one
+                if (oldTaskId != null && !oldTaskId.isEmpty()) {
+                    try {
+                        ds.btSearchClean(oldTaskId);
+                    } catch (Exception ignored) {}
+                }
+
+                synchronized (this) {
+                    if (gen != generation) {
+                        return null; // stopped while cleaning up; don't create a task
+                    }
+                }
+
+                String newTaskId = ds.btSearchStart(cleanQuery, "enabled");
+                if (newTaskId == null || newTaskId.isEmpty()) {
+                    throw new SynologyError("Failed to start search task", -1);
+                }
+
+                synchronized (this) {
+                    if (gen == generation) {
+                        this.activeTaskId = newTaskId;
+                        return newTaskId;
+                    }
+                }
+                // Stopped/superseded while the start request was in flight:
+                // clean the task we just created instead of adopting it.
+                try {
+                    ds.btSearchClean(newTaskId);
+                } catch (Exception ignored) {}
+                return null;
+            } catch (SynologyError | NetworkError | RuntimeException e) {
+                synchronized (this) {
+                    if (gen == generation) {
+                        resetAfterFailedStartLocked();
+                    }
+                }
+                throw e;
+            }
         }
-        return newTaskId;
+    }
+
+    /** Caller must hold the state lock. */
+    private void resetAfterFailedStartLocked() {
+        this.activeTaskId = null;
+        this.searching = false;
+        this.finished = true;
+        for (EngineStatus es : engineStatuses) {
+            es.status = "finished";
+        }
     }
 
     /**
      * Polls up to 300 results from the NAS and updates per-engine item counts and completion statuses.
      */
     public BtSearchPage pollOnce() throws SynologyError, NetworkError {
-        String tid;
+        final String tid;
+        final long gen;
+        final long seq;
         synchronized (this) {
             tid = this.activeTaskId;
             if (!searching || tid == null || tid.isEmpty()) {
                 return new BtSearchPage(rawResults.size(), 0, finished, getSortedResults());
             }
+            gen = generation;
+            seq = ++pollSequence;
         }
 
         BtSearchPage page = ds.btSearchList(tid, 0, 300);
 
         synchronized (this) {
-            if (!tid.equals(this.activeTaskId)) {
+            if (gen != generation || !tid.equals(this.activeTaskId)) {
                 // Stale poll response from a cancelled/superseded search
                 return page;
             }
+            if (seq < appliedPollSequence) {
+                // A newer poll already applied its results; don't regress.
+                return page;
+            }
+            appliedPollSequence = seq;
             this.rawResults = new ArrayList<>(page.items);
 
             // Count items per module ID and module title
@@ -160,6 +237,9 @@ public class SearchController {
     public void stopSearch() {
         String tid;
         synchronized (this) {
+            // Invalidate any in-flight start/poll: the start will clean up
+            // the task it creates instead of adopting it.
+            generation++;
             tid = this.activeTaskId;
             this.activeTaskId = null;
             this.searching = false;
