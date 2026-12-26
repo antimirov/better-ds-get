@@ -244,6 +244,14 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Register predictive back handler for Android 13+ / 16 (API 36)
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    this::handleBackNavigation
+            );
+        }
+
         // Capture any cold-start magnet or .torrent file intent. File reading
         // happens off the UI thread (capped), so onCreate never blocks on an
         // untrusted sender; the payload is queued and delivered once loaded
@@ -339,6 +347,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        handleBackNavigation();
+    }
+
+    private void handleBackNavigation() {
         if (currentScreen == Screen.TASK_DETAIL) {
             navigateTo(Screen.TASKS);
             return;
