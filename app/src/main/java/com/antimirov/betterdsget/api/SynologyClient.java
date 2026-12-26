@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -51,6 +52,29 @@ import javax.net.ssl.X509TrustManager;
 public class SynologyClient {
     private static final String SESSION_NAME = "DownloadStation";
     private static final int DEFAULT_TIMEOUT_MS = 15000;
+    /** Only the Synology WebAPIs this client uses — ~1.5 KB instead of ~100 KB for query=all. */
+    static final String REQUIRED_APIS_QUERY = String.join(",",
+            "SYNO.API.Auth",
+            "SYNO.Core.Desktop.Timeout",
+            "SYNO.Core.File",
+            "SYNO.FileStation.List",
+            "SYNO.DownloadStation.Info",
+            "SYNO.DownloadStation.Statistic",
+            "SYNO.DownloadStation.Task",
+            "SYNO.DownloadStation.BTSearch",
+            "SYNO.DownloadStation2.Task",
+            "SYNO.DownloadStation2.Task.List",
+            "SYNO.DownloadStation2.Task.List.Polling",
+            "SYNO.DownloadStation2.Task.BT.File",
+            "SYNO.DownloadStation2.Task.create",
+            "SYNO.DownloadStation2.Settings.Location",
+            "SYNO.DownloadStation2.Settings.BT",
+            "SYNO.DownloadStation2.Settings.BTSearch"
+    );
+    private static final HostnameVerifier PERMISSIVE_HOSTNAME_VERIFIER = (hostname, session) -> true;
+    private static final int MAX_CACHED_SSL_FACTORIES = 16;
+    private static final Map<String, SSLSocketFactory> SSL_FACTORY_CACHE = new ConcurrentHashMap<>();
+    private static volatile X509TrustManager cachedPlatformTrustManager;
     private volatile CertPinStore certPinStore;
     private volatile String baseUrl = "";
     private volatile String sid = null;
@@ -113,6 +137,11 @@ public class SynologyClient {
         this.sid = sid;
     }
 
+    public void clearCachedApis() {
+        this.apisDiscovered = false;
+        this.knownApis.clear();
+    }
+
     public boolean isApisDiscovered() {
         return apisDiscovered && !knownApis.isEmpty();
     }
@@ -138,7 +167,8 @@ public class SynologyClient {
     // ── API Discovery ──────────────────────────────────────────────
 
     public Map<String, ApiInfo> discoverApis() throws SynologyError, NetworkError {
-        String url = baseUrl + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=all";
+        String url = baseUrl + "/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query="
+                + urlEncode(REQUIRED_APIS_QUERY);
         HttpResult http = executeHttp(url, "GET", null, null, defaultTimeoutMs);
         JSONObject json = parseJson(http);
 
@@ -149,25 +179,67 @@ public class SynologyClient {
         }
 
         JSONObject data = json.optJSONObject("data");
-        Map<String, ApiInfo> discovered = new ConcurrentHashMap<>();
-        if (data != null) {
-            Iterator<String> keys = data.keys();
-            while (keys.hasNext()) {
-                String name = keys.next();
-                JSONObject info = data.optJSONObject(name);
-                if (info != null) {
-                    discovered.put(name, new ApiInfo(
-                            info.optString("path", "query.cgi"),
-                            info.optInt("minVersion", 1),
-                            info.optInt("maxVersion", 1)
-                    ));
-                }
-            }
-        }
+        Map<String, ApiInfo> discovered = parseApiInfoMap(data);
         knownApis.clear();
         knownApis.putAll(discovered);
         apisDiscovered = true;
         return new ConcurrentHashMap<>(knownApis);
+    }
+
+    /** Serializes the discovered API map to a compact JSON object for disk caching. */
+    public String exportKnownApisJson() {
+        if (!apisDiscovered || knownApis.isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject();
+            for (Map.Entry<String, ApiInfo> entry : knownApis.entrySet()) {
+                ApiInfo info = entry.getValue();
+                if (info == null) continue;
+                JSONObject obj = new JSONObject();
+                obj.put("path", info.path);
+                obj.put("minVersion", info.minVersion);
+                obj.put("maxVersion", info.maxVersion);
+                root.put(entry.getKey(), obj);
+            }
+            return root.toString();
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    /** Restores a previously cached API map so cold start can skip SYNO.API.Info discovery. */
+    public boolean loadKnownApisFromJson(String json) {
+        if (json == null || json.isEmpty()) return false;
+        try {
+            JSONObject data = new JSONObject(json);
+            Map<String, ApiInfo> parsed = parseApiInfoMap(data);
+            if (!parsed.containsKey("SYNO.API.Auth") || !parsed.containsKey("SYNO.DownloadStation.Info")) {
+                return false;
+            }
+            knownApis.clear();
+            knownApis.putAll(parsed);
+            apisDiscovered = true;
+            return true;
+        } catch (JSONException e) {
+            return false;
+        }
+    }
+
+    private static Map<String, ApiInfo> parseApiInfoMap(JSONObject data) {
+        Map<String, ApiInfo> parsed = new ConcurrentHashMap<>();
+        if (data == null) return parsed;
+        Iterator<String> keys = data.keys();
+        while (keys.hasNext()) {
+            String name = keys.next();
+            JSONObject info = data.optJSONObject(name);
+            if (info != null) {
+                parsed.put(name, new ApiInfo(
+                        info.optString("path", "query.cgi"),
+                        info.optInt("minVersion", 1),
+                        info.optInt("maxVersion", 1)
+                ));
+            }
+        }
+        return parsed;
     }
 
     // ── Authentication ──────────────────────────────────────────────
@@ -442,6 +514,7 @@ public class SynologyClient {
     private HttpResult executeHttp(String urlStr, String method, String contentType, byte[] body, int timeoutMs)
             throws NetworkError {
         HttpURLConnection conn = null;
+        boolean failed = false;
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
@@ -474,8 +547,10 @@ public class SynologyClient {
             String responseText = readStream(stream);
             return new HttpResult(status, responseText, urlStr);
         } catch (SocketTimeoutException e) {
+            failed = true;
             throw new NetworkError("Request timed out", NetworkError.Category.TIMEOUT, e);
         } catch (IOException e) {
+            failed = true;
             String pinError = findPinMismatchMessage(e);
             if (pinError != null) {
                 throw new NetworkError(pinError, NetworkError.Category.NETWORK, e);
@@ -488,7 +563,11 @@ public class SynologyClient {
         } finally {
             if (conn != null) {
                 activeConnections.remove(conn);
-                conn.disconnect();
+                // Only tear down the socket on failure; closing the response stream
+                // on a clean response returns the connection to the HTTP keep-alive pool.
+                if (failed) {
+                    conn.disconnect();
+                }
             }
         }
     }
@@ -566,12 +645,12 @@ public class SynologyClient {
         URL url = https.getURL();
         String host = url != null ? url.getHost() : "";
         int port = url != null && url.getPort() > 0 ? url.getPort() : 443;
-        SSLSocketFactory factory = createPinnedSslFactory(
+        SSLSocketFactory factory = getOrCreatePinnedSslFactory(
                 CertPinning.hostKey(host, port), host, pinStore);
         if (factory != null) {
             https.setSSLSocketFactory(factory);
         }
-        https.setHostnameVerifier((hostname, session) -> true);
+        https.setHostnameVerifier(PERMISSIVE_HOSTNAME_VERIFIER);
     }
 
     /**
@@ -582,6 +661,31 @@ public class SynologyClient {
     @Deprecated
     public static void configureTrustAllHttps(HttpsURLConnection https) {
         configurePinnedHttps(https, null);
+    }
+
+    /**
+     * Reuses one SSLSocketFactory per (hostKey, pinStore) so Android's
+     * HttpURLConnection pool can reuse keep-alive sockets and TLS sessions
+     * instead of reloading the system CA store and performing a full TLS
+     * handshake on every request. The underlying TrustManager reads
+     * {@code pinStore.getPin(hostKey)} dynamically on each handshake.
+     */
+    static SSLSocketFactory getOrCreatePinnedSslFactory(String hostKey, String host,
+                                                        CertPinStore pinStore) {
+        String cacheKey = hostKey + "#" + System.identityHashCode(pinStore);
+        SSLSocketFactory cached = SSL_FACTORY_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        SSLSocketFactory created = createPinnedSslFactory(hostKey, host, pinStore);
+        if (created != null) {
+            if (SSL_FACTORY_CACHE.size() >= MAX_CACHED_SSL_FACTORIES) {
+                SSL_FACTORY_CACHE.clear();
+            }
+            SSLSocketFactory existing = SSL_FACTORY_CACHE.putIfAbsent(cacheKey, created);
+            return existing != null ? existing : created;
+        }
+        return null;
     }
 
     private static SSLSocketFactory createPinnedSslFactory(String hostKey, String host,
@@ -600,12 +704,17 @@ public class SynologyClient {
     }
 
     static X509TrustManager platformTrustManager() throws Exception {
+        X509TrustManager cached = cachedPlatformTrustManager;
+        if (cached != null) {
+            return cached;
+        }
         TrustManagerFactory factory =
                 TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         factory.init((KeyStore) null);
         for (TrustManager manager : factory.getTrustManagers()) {
             if (manager instanceof X509TrustManager) {
-                return (X509TrustManager) manager;
+                cachedPlatformTrustManager = (X509TrustManager) manager;
+                return cachedPlatformTrustManager;
             }
         }
         throw new IllegalStateException("No platform X509TrustManager");

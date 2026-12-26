@@ -36,6 +36,9 @@ public class SessionManagerIntegrationTest {
         StoredCredentials savedCreds;
         String activeUrl;
         String activeSid;
+        String cachedApiUrl;
+        String cachedApiJson;
+        String lastDirectUrl;
 
         @Override
         public void saveCredentials(StoredCredentials credentials) {
@@ -50,6 +53,9 @@ public class SessionManagerIntegrationTest {
         @Override
         public void clearCredentials() {
             savedCreds = null;
+            cachedApiUrl = null;
+            cachedApiJson = null;
+            lastDirectUrl = null;
         }
 
         @Override
@@ -62,6 +68,32 @@ public class SessionManagerIntegrationTest {
         public void clearActiveSession() {
             this.activeUrl = null;
             this.activeSid = null;
+        }
+
+        @Override
+        public String loadActiveSid(String expectedNasUrl) {
+            return expectedNasUrl != null && expectedNasUrl.equals(activeUrl) ? activeSid : null;
+        }
+
+        @Override
+        public String loadCachedApiInfo(String nasUrl) {
+            return nasUrl != null && nasUrl.equals(cachedApiUrl) ? cachedApiJson : null;
+        }
+
+        @Override
+        public void saveCachedApiInfo(String nasUrl, String apiInfoJson) {
+            this.cachedApiUrl = nasUrl;
+            this.cachedApiJson = apiInfoJson;
+        }
+
+        @Override
+        public String loadLastDirectUrl() {
+            return lastDirectUrl;
+        }
+
+        @Override
+        public void saveLastDirectUrl(String url) {
+            this.lastDirectUrl = url;
         }
     }
 
@@ -232,5 +264,92 @@ public class SessionManagerIntegrationTest {
         assertNotNull(sessionManager.getLastRestoreError());
         // Discovery + exactly one login attempt.
         assertEquals(2, server.getRequestCount());
+    }
+
+    /**
+     * Warm fast-restore: when a saved SID and cached API map exist, tryRestore()
+     * validates in 1 single ds.getInfo() request (skipping probe, SYNO.API.Info,
+     * and SYNO.API.Auth.login).
+     */
+    @Test
+    public void testFastRestoreReusesValidSidInSingleRequest() throws Exception {
+        String baseUrl = server.url("/").toString().replaceAll("/+$", "");
+
+        // Initial connect populates saved creds, active SID, and cached API info.
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_WARM\" } }"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
+        sessionManager.connect(baseUrl, "expo", "pass123", null, true, "myquickconnect");
+        assertNotNull(store.cachedApiJson);
+        assertEquals(baseUrl, store.lastDirectUrl);
+        int countAfterConnect = server.getRequestCount();
+
+        // Cold start with a brand-new SessionManager backed by the same store.
+        SessionManager cold = new SessionManager(store);
+        cold.setEndpointProbe(url -> {
+            throw new AssertionError("Endpoint probe must not be called when fast-restore succeeds");
+        });
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
+
+        assertTrue(cold.tryRestore());
+        assertTrue(cold.isConnected());
+        assertEquals("SID_WARM", cold.getClient().getSid());
+        assertEquals("Warm fast-restore must take exactly 1 HTTP request", 1, server.getRequestCount() - countAfterConnect);
+        cold.close();
+    }
+
+    /**
+     * Expired-SID fast-restore (e.g. after 12h): ds.getInfo() returns error 106,
+     * so tryRestore() skips both probe and SYNO.API.Info discovery and re-logs in
+     * directly using the cached API map (2 requests total instead of 4).
+     */
+    @Test
+    public void testFastRestoreReloginsDirectlyOnExpiredSidWithoutRediscovery() throws Exception {
+        String baseUrl = server.url("/").toString().replaceAll("/+$", "");
+
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_OLD\" } }"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
+        sessionManager.connect(baseUrl, "expo", "pass123", null, true, "myquickconnect");
+        int countAfterConnect = server.getRequestCount();
+
+        SessionManager cold = new SessionManager(store);
+        cold.setEndpointProbe(url -> {
+            throw new AssertionError("Endpoint probe must not run when cached SID fast-path reaches NAS");
+        });
+        // 1. ds.getInfo fails with 106 (session expired after 12h)
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": false, \"error\": { \"code\": 106 } }"));
+        // 2. Direct SYNO.API.Auth login returns fresh SID (no SYNO.API.Info call!)
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_FRESH\" } }"));
+
+        assertTrue(cold.tryRestore());
+        assertTrue(cold.isConnected());
+        assertEquals("SID_FRESH", cold.getClient().getSid());
+        assertEquals("SID_FRESH", store.activeSid);
+        assertEquals("Expired-SID fast-restore must take exactly 2 HTTP requests", 2, server.getRequestCount() - countAfterConnect);
+        cold.close();
+    }
+
+    /**
+     * Roaming back home: when saved.url is a QuickConnect Relay from mobile data,
+     * tryRestore() prefers the remembered direct LAN URL instead of staying stuck
+     * on the slow remote relay.
+     */
+    @Test
+    public void testRestoreUpgradesFromRelayBackToLastDirectLanUrl() throws Exception {
+        String lanUrl = server.url("/").toString().replaceAll("/+$", "");
+        store.savedCreds = new StoredCredentials(
+                "https://synr-de7.mybox.direct.quickconnect.to:443", "expo", "pass123", "mybox");
+        store.lastDirectUrl = lanUrl;
+
+        sessionManager.setEndpointProbe(url -> lanUrl.equals(url));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody(DISCOVERY_BODY));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"sid\": \"SID_LAN\" } }"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{ \"success\": true, \"data\": { \"version\": 3000 } }"));
+
+        assertTrue(sessionManager.tryRestore());
+        assertTrue(sessionManager.isConnected());
+        assertEquals(lanUrl, sessionManager.getClient().getBaseUrl());
+        assertEquals(lanUrl, store.savedCreds.url);
     }
 }
