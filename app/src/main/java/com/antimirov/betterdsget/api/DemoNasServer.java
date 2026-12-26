@@ -480,7 +480,7 @@ public final class DemoNasServer {
                 .put("speed_download", 2_400_000L).put("speed_upload", 120_000L));
         peers.put(new JSONObject().put("address", "130.89.148.77").put("agent", "qBittorrent 5.0").put("progress", 1.0)
                 .put("speed_download", 1_650_000L).put("speed_upload", 95_000L));
-        peers.put(new JSONObject().put("address", "8.8.8.8").put("agent", "Deluge 2.1").put("progress", 0.72)
+        peers.put(new JSONObject().put("address", "45.79.112.203").put("agent", "Deluge 2.1").put("progress", 0.72)
                 .put("speed_download", 800_000L).put("speed_upload", 405_000L));
 
         JSONObject additional = new JSONObject()
