@@ -269,6 +269,22 @@ public class QuickConnectResolver {
         return new ArrayList<>(candidates);
     }
 
+    /** Returns true if {@code url} points to a Synology QuickConnect Relay host. */
+    public static boolean isRelayUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            String host = new URL(url.trim()).getHost();
+            if (host == null) return false;
+            String lower = host.toLowerCase(java.util.Locale.US);
+            return lower.endsWith(".quickconnect.to")
+                    || lower.endsWith(".quickconnect.cn")
+                    || lower.equals("quickconnect.to")
+                    || lower.equals("quickconnect.cn");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Short reachability probe for a single already-known endpoint. */
     public static boolean isReachable(String url, int timeoutMs) {
         return isReachable(url, timeoutMs, null);

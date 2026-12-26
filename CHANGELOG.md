@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.3] - 2026-12-26
+
+### Performance
+- **Fast cold-start session restore**: Reuses the persisted encrypted `_sid` and disk-cached Synology API metadata on launch so a warm session validates in **1 HTTP request** instead of 4 (`probe` → `SYNO.API.Info?query=all` → `login` → `getInfo`), and an expired session (e.g. after 12h idle) skips both probing and API discovery to re-authenticate directly in 2 requests.
+- **HTTPS keep-alive & TLS session resumption**: Caches the platform `X509TrustManager`, `HostnameVerifier`, and per-host pinned `SSLSocketFactory` instead of rebuilding a fresh `SSLContext` and reloading the system CA trust store on every HTTPS request, and avoids tearing down healthy sockets with `conn.disconnect()` after clean responses.
+- **Narrowed `SYNO.API.Info` discovery**: Queries only the 16 Synology WebAPIs Better DS Get uses (~1.5 KB) instead of `query=all` (~100 KB).
+- **Automatic Relay-to-LAN upgrade**: Remembers the last working direct LAN URL and checks it first when the saved endpoint is a `*.quickconnect.to` relay, so returning to home Wi-Fi upgrades back to LAN instead of staying stuck on a slow remote relay.
+
 ## [1.7.2] - 2026-12-20
 
 ### Security

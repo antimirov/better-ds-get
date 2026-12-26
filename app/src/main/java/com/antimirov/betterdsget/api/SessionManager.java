@@ -42,6 +42,11 @@ public class SessionManager {
         void clearCredentials();
         void saveActiveSession(String nasUrl, String sid);
         void clearActiveSession();
+        default String loadActiveSid(String expectedNasUrl) { return null; }
+        default String loadCachedApiInfo(String nasUrl) { return null; }
+        default void saveCachedApiInfo(String nasUrl, String apiInfoJson) {}
+        default String loadLastDirectUrl() { return null; }
+        default void saveLastDirectUrl(String url) {}
     }
 
     public interface StateListener {
@@ -203,6 +208,7 @@ public class SessionManager {
 
             if (store != null) {
                 store.saveActiveSession(url, loginResult.sid);
+                persistEndpointCaches(url);
             }
             return loginResult;
         } catch (Exception e) {
@@ -266,6 +272,12 @@ public class SessionManager {
 
     private boolean tryRestoreInternal(StoredCredentials saved, QuickConnectResolver.ProgressListener listener) {
         if (!FormatUtils.isQuickConnectId(saved.originalAddress)) {
+            if (tryFastRestore(saved.url, saved, listener)) {
+                return true;
+            }
+            if (lastRestoreError != null) {
+                return false;
+            }
             try {
                 connect(saved.url, saved.account, saved.password, null, true, saved.originalAddress);
                 return true;
@@ -278,9 +290,53 @@ public class SessionManager {
         Set<String> tried = new HashSet<>();
         Exception lastError = null;
 
-        // 1. Saved endpoint, but only if it answers a short probe.
+        // 0. If the last session used a QuickConnect Relay (e.g. away on mobile data)
+        //    but we remember a direct LAN URL, try upgrading back to LAN first so we
+        //    don't stay stuck on a slow remote relay when back on home Wi-Fi.
+        if (QuickConnectResolver.isRelayUrl(saved.url)) {
+            String lastDirectUrl = store.loadLastDirectUrl();
+            if (lastDirectUrl != null && !lastDirectUrl.isEmpty() && !lastDirectUrl.equals(saved.url)) {
+                notify(listener, "Checking local NAS address...");
+                FastRestoreOutcome lanOutcome = tryFastRestoreDetailed(lastDirectUrl, saved, listener);
+                if (lanOutcome == FastRestoreOutcome.CONNECTED) {
+                    return true;
+                }
+                if (lanOutcome == FastRestoreOutcome.AUTH_FAILED) {
+                    return false;
+                }
+                if (lanOutcome == FastRestoreOutcome.NOT_AVAILABLE && endpointProbe.isReachable(lastDirectUrl)) {
+                    tried.add(lastDirectUrl);
+                    try {
+                        connect(lastDirectUrl, saved.account, saved.password, null, true, saved.originalAddress);
+                        return true;
+                    } catch (Exception e) {
+                        lastError = e;
+                        if (isAuthFailure(e)) {
+                            lastRestoreError = describe(e);
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1. Saved endpoint: first try reusing the cached SID + API map in a single
+        //    request (skips probe + SYNO.API.Info + login when the session is warm,
+        //    and skips probe + SYNO.API.Info even if the SID expired after 12h).
         notify(listener, "Checking saved NAS address...");
-        if (endpointProbe.isReachable(saved.url)) {
+        FastRestoreOutcome fastOutcome = tryFastRestoreDetailed(saved.url, saved, listener);
+        if (fastOutcome == FastRestoreOutcome.CONNECTED) {
+            return true;
+        }
+        if (fastOutcome == FastRestoreOutcome.AUTH_FAILED) {
+            return false;
+        }
+        if (fastOutcome == FastRestoreOutcome.UNREACHABLE) {
+            // Fast restore already proved the saved endpoint is unreachable; skip
+            // the redundant probe and go straight to QuickConnect.
+            tried.add(saved.url);
+            notify(listener, "Saved address unreachable, switching to QuickConnect...");
+        } else if (endpointProbe.isReachable(saved.url)) {
             tried.add(saved.url);
             try {
                 connect(saved.url, saved.account, saved.password, null, true, saved.originalAddress);
@@ -335,6 +391,115 @@ public class SessionManager {
 
         lastRestoreError = lastError != null ? describe(lastError) : "Could not reach the NAS";
         return false;
+    }
+
+    private enum FastRestoreOutcome {
+        NOT_AVAILABLE,
+        CONNECTED,
+        AUTH_FAILED,
+        UNREACHABLE
+    }
+
+    private boolean tryFastRestore(String targetUrl, StoredCredentials saved, QuickConnectResolver.ProgressListener listener) {
+        return tryFastRestoreDetailed(targetUrl, saved, listener) == FastRestoreOutcome.CONNECTED;
+    }
+
+    /**
+     * Fast cold-start path using the persisted SID and cached API metadata:
+     * - Warm session: validates endpoint + SID + Download Station in 1 request (ds.getInfo).
+     * - Expired session (106/107/119): skips probe and SYNO.API.Info, re-authenticates
+     *   immediately on the warm keep-alive socket, and connects without a second getInfo.
+     */
+    private synchronized FastRestoreOutcome tryFastRestoreDetailed(
+            String targetUrl, StoredCredentials saved, QuickConnectResolver.ProgressListener listener) {
+        if (store == null || targetUrl == null || targetUrl.isEmpty()) {
+            return FastRestoreOutcome.NOT_AVAILABLE;
+        }
+        String cachedApis = store.loadCachedApiInfo(targetUrl);
+        String savedSid = store.loadActiveSid(targetUrl);
+        if (cachedApis == null || cachedApis.isEmpty() || savedSid == null || savedSid.isEmpty()) {
+            return FastRestoreOutcome.NOT_AVAILABLE;
+        }
+
+        this.originalAddress = (saved.originalAddress != null && !saved.originalAddress.isEmpty())
+                ? saved.originalAddress
+                : targetUrl;
+        client.setBaseUrl(targetUrl);
+        if (!client.loadKnownApisFromJson(cachedApis)) {
+            return FastRestoreOutcome.NOT_AVAILABLE;
+        }
+        client.setSession(savedSid);
+        this.ds = new DownloadStation(client);
+
+        int prevTimeout = client.getDefaultTimeoutMs();
+        client.setDefaultTimeoutMs(SAVED_ENDPOINT_PROBE_TIMEOUT_MS);
+        try {
+            setState(ConnectionState.AUTHORIZING, null);
+            this.ds.getInfo();
+            finishRestoredConnection(targetUrl, saved, savedSid);
+            return FastRestoreOutcome.CONNECTED;
+        } catch (SynologyError e) {
+            if (e.isSessionError()) {
+                // Endpoint is reachable and APIs are cached — re-login directly without
+                // re-probing or re-running SYNO.API.Info discovery.
+                client.setDefaultTimeoutMs(prevTimeout);
+                notify(listener, "Refreshing session...");
+                try {
+                    LoginResult loginResult = client.login(saved.account, saved.password, null, null, null);
+                    finishRestoredConnection(targetUrl, saved, loginResult.sid);
+                    return FastRestoreOutcome.CONNECTED;
+                } catch (Exception reloginErr) {
+                    if (isAuthFailure(reloginErr)) {
+                        lastRestoreError = describe(reloginErr);
+                        setState(ConnectionState.ERROR, reloginErr);
+                        return FastRestoreOutcome.AUTH_FAILED;
+                    }
+                    setState(ConnectionState.ERROR, reloginErr);
+                    return FastRestoreOutcome.UNREACHABLE;
+                }
+            }
+            if (isAuthFailure(e)) {
+                lastRestoreError = describe(e);
+                setState(ConnectionState.ERROR, e);
+                return FastRestoreOutcome.AUTH_FAILED;
+            }
+            // Cached API path might be stale after a DSM upgrade — fall back to full connect.
+            client.setSession(null);
+            client.clearCachedApis();
+            return FastRestoreOutcome.NOT_AVAILABLE;
+        } catch (NetworkError e) {
+            client.setSession(null);
+            client.clearCachedApis();
+            setState(ConnectionState.ERROR, e);
+            return FastRestoreOutcome.UNREACHABLE;
+        } finally {
+            client.setDefaultTimeoutMs(prevTimeout);
+        }
+    }
+
+    private void finishRestoredConnection(String url, StoredCredentials saved, String sid) {
+        this.credentials = new StoredCredentials(url, saved.account, saved.password, this.originalAddress);
+        if (store != null) {
+            if (!url.equals(saved.url)) {
+                store.saveCredentials(this.credentials);
+            }
+            store.saveActiveSession(url, sid);
+            persistEndpointCaches(url);
+        }
+        this.reconnectAttempt = 0;
+        startKeepalive();
+        setState(ConnectionState.CONNECTED, null);
+    }
+
+    private void persistEndpointCaches(String url) {
+        if (store == null || url == null || url.isEmpty()) return;
+        String apisJson = client.exportKnownApisJson();
+        if (apisJson != null) {
+            store.saveCachedApiInfo(url, apisJson);
+        }
+        if (!QuickConnectResolver.isRelayUrl(url)) {
+            store.saveLastDirectUrl(url);
+        }
     }
 
     private static void notify(QuickConnectResolver.ProgressListener listener, String status) {
@@ -457,6 +622,7 @@ public class SessionManager {
         }
         if (store != null) {
             store.saveActiveSession(targetUrl, res.sid);
+            persistEndpointCaches(targetUrl);
         }
         setState(ConnectionState.CONNECTED, null);
         reconnectAttempt = 0;

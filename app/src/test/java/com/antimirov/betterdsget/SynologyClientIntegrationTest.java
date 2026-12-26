@@ -18,13 +18,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -257,6 +260,55 @@ public class SynologyClientIntegrationTest {
         assertTrue(infoReq.getBody().readUtf8().contains("\"command\":\"get_server_info\""));
         RecordedRequest tunnelReq = server.takeRequest();
         assertTrue(tunnelReq.getBody().readUtf8().contains("\"command\":\"request_tunnel\""));
+    }
+
+    @Test
+    public void testDiscoverApisUsesNarrowQueryAndCachesJson() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("""
+                {
+                  "success": true,
+                  "data": {
+                    "SYNO.API.Auth": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 6 },
+                    "SYNO.DownloadStation.Info": { "path": "DownloadStation/info.cgi", "minVersion": 1, "maxVersion": 2 },
+                    "SYNO.DownloadStation2.Task": { "path": "entry.cgi", "minVersion": 1, "maxVersion": 2 }
+                  }
+                }
+                """));
+        client.discoverApis();
+
+        RecordedRequest req = server.takeRequest();
+        String path = req.getPath();
+        assertFalse("Must not query=all (bloated ~100KB payload)", path.contains("query=all"));
+        assertTrue(path.contains("SYNO.API.Auth"));
+        assertTrue(path.contains("SYNO.DownloadStation2.Task"));
+
+        String exported = client.exportKnownApisJson();
+        assertNotNull(exported);
+
+        SynologyClient restored = new SynologyClient(client.getBaseUrl());
+        assertTrue(restored.loadKnownApisFromJson(exported));
+        assertTrue(restored.isApisDiscovered());
+        assertTrue(restored.supportsDS2());
+        assertEquals("DownloadStation/info.cgi", restored.getApiInfo("SYNO.DownloadStation.Info").path);
+    }
+
+    @Test
+    public void testRelayUrlDetectionAndSslFactoryCaching() throws Exception {
+        assertTrue(QuickConnectResolver.isRelayUrl("https://synr-de7.mybox.direct.quickconnect.to:28582"));
+        assertTrue(QuickConnectResolver.isRelayUrl("https://box.quickconnect.cn:443"));
+        assertFalse(QuickConnectResolver.isRelayUrl("https://192.168.1.50:5001"));
+        assertFalse(QuickConnectResolver.isRelayUrl("https://nas.synology.me:5001"));
+
+        HttpsURLConnection c1 = (HttpsURLConnection) new URL("https://192.168.1.50:5001/webapi/query.cgi").openConnection();
+        HttpsURLConnection c2 = (HttpsURLConnection) new URL("https://192.168.1.50:5001/webapi/entry.cgi").openConnection();
+        SynologyClient.configurePinnedHttps(c1, null);
+        SynologyClient.configurePinnedHttps(c2, null);
+        SSLSocketFactory first = c1.getSSLSocketFactory();
+        SSLSocketFactory second = c2.getSSLSocketFactory();
+        assertNotNull(first);
+        assertSame("SSLSocketFactory must be cached per host so keep-alive & TLS resumption work", first, second);
+        assertSame("HostnameVerifier must be reused so keep-alive pooling matches",
+                c1.getHostnameVerifier(), c2.getHostnameVerifier());
     }
 }
 

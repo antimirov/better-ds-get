@@ -52,6 +52,9 @@ public class AndroidPrefsStore implements CredentialStore, CertPinStore {
     private static final String KEY_LAST_KNOWN_TASKS = "last_known_tasks";
     private static final String KEYSTORE_ALIAS = "better_ds_get_creds_key";
     private static final String KEY_CERT_PINS = "cert_pins";
+    private static final String KEY_CACHED_API_URL = "cached_api_info_url";
+    private static final String KEY_CACHED_API_JSON = "cached_api_info_json";
+    private static final String KEY_LAST_DIRECT_URL = "last_direct_nas_url";
     private static final String TAG = "AndroidPrefsStore";
 
     private final SharedPreferences prefs;
@@ -101,7 +104,12 @@ public class AndroidPrefsStore implements CredentialStore, CertPinStore {
     public void clearCredentials() {
         // commit(), not apply(): credential deletion must be flushed to disk
         // before we return, not whenever the async writer gets to it.
-        prefs.edit().remove(KEY_CREDS).commit();
+        prefs.edit()
+                .remove(KEY_CREDS)
+                .remove(KEY_CACHED_API_URL)
+                .remove(KEY_CACHED_API_JSON)
+                .remove(KEY_LAST_DIRECT_URL)
+                .commit();
     }
 
     @Override
@@ -118,6 +126,44 @@ public class AndroidPrefsStore implements CredentialStore, CertPinStore {
                 .remove(KEY_ACTIVE_URL)
                 .remove(KEY_ACTIVE_SID)
                 .commit();
+    }
+
+    @Override
+    public String loadActiveSid(String expectedNasUrl) {
+        if (expectedNasUrl == null || expectedNasUrl.isEmpty()) return null;
+        String activeUrl = getActiveNasUrl();
+        if (!expectedNasUrl.equals(activeUrl)) return null;
+        return getActiveSid();
+    }
+
+    @Override
+    public String loadCachedApiInfo(String nasUrl) {
+        if (nasUrl == null || nasUrl.isEmpty()) return null;
+        String cachedUrl = prefs.getString(KEY_CACHED_API_URL, null);
+        if (!nasUrl.equals(cachedUrl)) return null;
+        return prefs.getString(KEY_CACHED_API_JSON, null);
+    }
+
+    @Override
+    public void saveCachedApiInfo(String nasUrl, String apiInfoJson) {
+        if (nasUrl == null || nasUrl.isEmpty() || apiInfoJson == null || apiInfoJson.isEmpty()) {
+            return;
+        }
+        prefs.edit()
+                .putString(KEY_CACHED_API_URL, nasUrl)
+                .putString(KEY_CACHED_API_JSON, apiInfoJson)
+                .apply();
+    }
+
+    @Override
+    public String loadLastDirectUrl() {
+        return prefs.getString(KEY_LAST_DIRECT_URL, null);
+    }
+
+    @Override
+    public void saveLastDirectUrl(String url) {
+        if (url == null || url.isEmpty()) return;
+        prefs.edit().putString(KEY_LAST_DIRECT_URL, url).apply();
     }
 
     public String getActiveNasUrl() {
