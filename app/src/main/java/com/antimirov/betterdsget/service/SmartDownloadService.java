@@ -133,6 +133,7 @@ public class SmartDownloadService extends Service {
 
             if (cachedClient == null || !nasUrl.equals(cachedNasUrl)) {
                 cachedClient = new SynologyClient(nasUrl);
+                cachedClient.setCertPinStore(prefsStore);
                 cachedNasUrl = nasUrl;
             }
             cachedClient.setSession(sid);
@@ -242,7 +243,7 @@ public class SmartDownloadService extends Service {
     private Notification buildStickyNotification(String bodyText) {
         return new Notification.Builder(this, CHANNEL_FOREGROUND)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Better DS Get")
+                .setContentTitle(getString(R.string.app_name))
                 .setContentText(bodyText)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -285,6 +286,17 @@ public class SmartDownloadService extends Service {
             alerts.setDescription("Alerts when downloads finish or encounter an error");
             nm.createNotificationChannel(alerts);
         }
+    }
+
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.i(TAG, "Foreground service dataSync time limit reached; stopping cleanly.");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+        stopSelf();
     }
 
     @Override

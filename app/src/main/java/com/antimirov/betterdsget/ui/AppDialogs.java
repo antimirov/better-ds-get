@@ -217,7 +217,7 @@ public final class AppDialogs {
         LinearLayout.LayoutParams aIconLp = new LinearLayout.LayoutParams(UiTheme.dp(activity, 28), ViewGroup.LayoutParams.WRAP_CONTENT);
         aIcon.setLayoutParams(aIconLp);
 
-        TextView aboutLabel = UiTheme.makeText(activity, "About Better DS Get", 15, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+        TextView aboutLabel = UiTheme.makeText(activity, "About", 15, UiTheme.COLOR_SYNOLOGY_BLUE, true);
         aboutLabel.setPadding(UiTheme.dp(activity, 8), 0, 0, 0);
         aboutLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -277,7 +277,7 @@ public final class AppDialogs {
         icon.setClipToOutline(true);
         root.addView(icon);
 
-        TextView appTitle = UiTheme.makeText(activity, "Better DS Get", 18, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+        TextView appTitle = UiTheme.makeText(activity, activity.getString(R.string.app_name), 18, UiTheme.COLOR_SYNOLOGY_BLUE, true);
         appTitle.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         titleLp.bottomMargin = UiTheme.dp(activity, 4);
@@ -302,7 +302,7 @@ public final class AppDialogs {
         emailLink.setPaintFlags(emailLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         LinearLayout.LayoutParams emailLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         emailLp.topMargin = UiTheme.dp(activity, 6);
-        emailLp.bottomMargin = UiTheme.dp(activity, 16);
+        emailLp.bottomMargin = UiTheme.dp(activity, 6);
         emailLink.setLayoutParams(emailLp);
         emailLink.setOnClickListener(v -> {
             try {
@@ -311,6 +311,21 @@ public final class AppDialogs {
             } catch (Exception ignored) {}
         });
         root.addView(emailLink);
+
+        TextView privacyLink = UiTheme.makeText(activity, "Privacy Policy", 13, UiTheme.COLOR_SYNOLOGY_BLUE, false);
+        privacyLink.setGravity(Gravity.CENTER);
+        privacyLink.setPaintFlags(privacyLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        LinearLayout.LayoutParams privacyLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        privacyLp.bottomMargin = UiTheme.dp(activity, 16);
+        privacyLink.setLayoutParams(privacyLp);
+        privacyLink.setOnClickListener(v -> {
+            try {
+                Intent webIntent = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/antimirov/better-ds-get/blob/main/PRIVACY_POLICY.md"));
+                activity.startActivity(webIntent);
+            } catch (Exception ignored) {}
+        });
+        root.addView(privacyLink);
 
         TextView closeBtn = UiTheme.makeButton(activity, "Close", Color.parseColor("#444444"), UiTheme.COLOR_TEXT_PRIMARY, v -> {
             dialog.dismiss();

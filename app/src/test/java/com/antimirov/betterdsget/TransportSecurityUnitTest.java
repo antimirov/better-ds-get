@@ -10,6 +10,7 @@ import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.Principal;
 import java.security.PublicKey;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -21,7 +22,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSessionContext;
 import javax.net.ssl.X509TrustManager;
 import javax.security.auth.x500.X500Principal;
 
@@ -208,5 +214,72 @@ public class TransportSecurityUnitTest {
                 new ArrayList<>(Arrays.asList(san(2, "evil.example.com"))));
         tm.checkServerTrusted(new X509Certificate[]{otherName}, "RSA");
         assertNotNull(store.getPin("nas.example.com:5001"));
+    }
+
+    private static SSLSession fakeSession(Certificate[] peers) {
+        return new SSLSession() {
+            @Override public byte[] getId() { return new byte[0]; }
+            @Override public SSLSessionContext getSessionContext() { return null; }
+            @Override public long getCreationTime() { return 0; }
+            @Override public long getLastAccessedTime() { return 0; }
+            @Override public void invalidate() {}
+            @Override public boolean isValid() { return true; }
+            @Override public void putValue(String name, Object value) {}
+            @Override public Object getValue(String name) { return null; }
+            @Override public void removeValue(String name) {}
+            @Override public String[] getValueNames() { return new String[0]; }
+            @Override public Certificate[] getPeerCertificates() throws SSLPeerUnverifiedException {
+                if (peers == null) throw new SSLPeerUnverifiedException("none");
+                return peers;
+            }
+            @Override public Certificate[] getLocalCertificates() { return new Certificate[0]; }
+            @Override public javax.security.cert.X509Certificate[] getPeerCertificateChain() { return new javax.security.cert.X509Certificate[0]; }
+            @Override public Principal getPeerPrincipal() { return null; }
+            @Override public Principal getLocalPrincipal() { return null; }
+            @Override public String getCipherSuite() { return "TLS_AES_128_GCM_SHA256"; }
+            @Override public String getProtocol() { return "TLSv1.3"; }
+            @Override public String getPeerHost() { return "192.168.1.10"; }
+            @Override public int getPeerPort() { return 5001; }
+            @Override public int getPacketBufferSize() { return 0; }
+            @Override public int getApplicationBufferSize() { return 0; }
+        };
+    }
+
+    @Test
+    public void testPinningHostnameVerifier() throws Exception {
+        MemoryPinStore store = new MemoryPinStore();
+        AtomicReference<String> sessionPin = new AtomicReference<>();
+        String hostKey = "192.168.1.10:5001";
+        HostnameVerifier verifier = SynologyClient.createPinningHostnameVerifier(hostKey, store, sessionPin);
+
+        StubCert matchingCert = new StubCert("match-cert", "nas.example.com",
+                new ArrayList<>(Arrays.asList(san(2, "nas.example.com"))));
+        StubCert selfSignedNas = new StubCert("self-signed-nas", "synology.local", null);
+        StubCert attackerCert = new StubCert("attacker", "evil.local", null);
+
+        // Null / empty inputs rejected
+        assertFalse(verifier.verify(null, fakeSession(new Certificate[]{matchingCert})));
+        assertFalse(verifier.verify("", fakeSession(new Certificate[]{matchingCert})));
+        assertFalse(verifier.verify("nas.example.com", null));
+        assertFalse(verifier.verify("192.168.1.10", fakeSession(null)));
+
+        // Matching SAN hostname accepted
+        assertTrue(verifier.verify("nas.example.com", fakeSession(new Certificate[]{matchingCert})));
+
+        // Mismatched hostname without pin rejected
+        assertFalse(verifier.verify("192.168.1.10", fakeSession(new Certificate[]{selfSignedNas})));
+
+        // Once pinned in store, self-signed cert accepted for that hostKey, attacker still rejected
+        store.savePin(hostKey, CertPinning.fingerprint(selfSignedNas));
+        assertTrue(verifier.verify("192.168.1.10", fakeSession(new Certificate[]{selfSignedNas})));
+        assertFalse(verifier.verify("192.168.1.10", fakeSession(new Certificate[]{attackerCert})));
+
+        // Ephemeral session pin works when store is null
+        store.clearPin(hostKey);
+        HostnameVerifier ephemeralVerifier = SynologyClient.createPinningHostnameVerifier(hostKey, null, sessionPin);
+        assertFalse(ephemeralVerifier.verify("192.168.1.10", fakeSession(new Certificate[]{selfSignedNas})));
+        sessionPin.set(CertPinning.fingerprint(selfSignedNas));
+        assertTrue(ephemeralVerifier.verify("192.168.1.10", fakeSession(new Certificate[]{selfSignedNas})));
+        assertFalse(ephemeralVerifier.verify("192.168.1.10", fakeSession(new Certificate[]{attackerCert})));
     }
 }

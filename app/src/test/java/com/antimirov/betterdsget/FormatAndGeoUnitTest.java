@@ -141,6 +141,32 @@ public class FormatAndGeoUnitTest {
     }
 
     @Test
+    public void testOfflineGeoIpLookup() throws Exception {
+        java.io.File db = new java.io.File("src/main/res/raw/ipv4_country.gz");
+        if (!db.exists()) {
+            db = new java.io.File("app/src/main/res/raw/ipv4_country.gz");
+        }
+        assertTrue("Bundled GeoIP database should exist", db.exists());
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(db)) {
+            GeolocationHelper.loadFromGzipStream(fis);
+        }
+
+        GeolocationHelper.GeoInfo googleDns = GeolocationHelper.lookupIpCountry("8.8.8.8");
+        assertTrue(googleDns != null);
+        assertEquals("US", googleDns.countryCode);
+        assertEquals("🇺🇸", googleDns.flag);
+
+        GeolocationHelper.GeoInfo mappedIpv6 = GeolocationHelper.lookupIpCountry("::ffff:8.8.8.8");
+        assertTrue(mappedIpv6 != null);
+        assertEquals("US", mappedIpv6.countryCode);
+
+        // Loopback & private LAN ranges must return null
+        assertNull(GeolocationHelper.lookupIpCountry("127.0.0.1"));
+        assertNull(GeolocationHelper.lookupIpCountry("192.168.1.1"));
+        assertNull(GeolocationHelper.lookupIpCountry("10.0.0.1"));
+    }
+
+    @Test
     public void testCleanIntentUriString() {
         String doubleEncoded = "magnet%253A%253Fxt%253Durn%253Abtih%253A12345";
         assertEquals("magnet:?xt=urn:btih:12345", TorrentIntentHelper.cleanUriString(doubleEncoded));
