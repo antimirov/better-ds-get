@@ -26,6 +26,7 @@ jobs:
       git_sha: ${{ steps.meta.outputs.git_sha }}
       build_date: ${{ steps.meta.outputs.build_date }}
       apk_name: ${{ steps.meta.outputs.apk_name }}
+      aab_name: ${{ steps.meta.outputs.aab_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +60,7 @@ jobs:
           print(f"version_code={version_code}")
           print(f"version_name={version_name}")
           print(f"apk_name=better-ds-get-v{version_name}.apk")
+          print(f"aab_name=better-ds-get-v{version_name}.aab")
           PY
           echo "git_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
@@ -76,8 +78,8 @@ jobs:
 
       # Unsigned on purpose: this job executes repository and dependency
       # code, so it must never see the keystore or its passwords.
-      - name: Test & build unsigned release APK
-        run: ./gradlew --no-daemon -Dorg.gradle.java.home="${JAVA_HOME}" -Pbdg.unsignedRelease=true test assembleRelease
+      - name: Test & build unsigned release APK and AAB
+        run: ./gradlew --no-daemon -Dorg.gradle.java.home="${JAVA_HOME}" -Pbdg.unsignedRelease=true test assembleRelease bundleRelease
 
       - name: Extract changelog notes
         run: |
@@ -106,17 +108,20 @@ jobs:
           )
           PY
 
-      - name: Stage unsigned APK
+      - name: Stage unsigned APK and AAB
         run: |
           cp app/build/outputs/apk/release/app-release-unsigned.apk \
             "app/build/outputs/apk/release/unsigned-${{ steps.meta.outputs.apk_name }}"
+          cp app/build/outputs/bundle/release/app-release.aab \
+            "app/build/outputs/apk/release/unsigned-${{ steps.meta.outputs.aab_name }}"
 
-      - name: Upload unsigned APK artifact
+      - name: Upload unsigned APK and AAB artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: better-ds-get-unsigned-apk
           path: |
             app/build/outputs/apk/release/unsigned-${{ steps.meta.outputs.apk_name }}
+            app/build/outputs/apk/release/unsigned-${{ steps.meta.outputs.aab_name }}
             app/build/outputs/apk/release/release-notes.md
           retention-days: 30
 
@@ -130,6 +135,7 @@ jobs:
     outputs:
       version_name: ${{ needs.build-android.outputs.version_name }}
       apk_name: ${{ needs.build-android.outputs.apk_name }}
+      aab_name: ${{ needs.build-android.outputs.aab_name }}
     steps:
       # No checkout and no Gradle: nothing from the repository or its
       # dependencies executes in the job that holds the signing secrets.
@@ -158,12 +164,13 @@ jobs:
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.jks
           chmod 600 release.jks
 
-      - name: Align, sign and verify APK
+      - name: Align, sign and verify APK and AAB
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           APK_NAME: ${{ needs.build-android.outputs.apk_name }}
+          AAB_NAME: ${{ needs.build-android.outputs.aab_name }}
         run: |
           set -euo pipefail
           BUILD_TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/*/ | sort -V | tail -1)"
@@ -180,12 +187,24 @@ jobs:
           "${BUILD_TOOLS}apksigner" verify --verbose --print-certs "apk/${APK_NAME}"
           rm -f "apk/aligned-${APK_NAME}" "apk/unsigned-${APK_NAME}"
 
-      - name: Upload signed APK artifact
+          jarsigner -verbose \
+            -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore release.jks \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_KEY_PASSWORD \
+            -signedjar "apk/${AAB_NAME}" \
+            "apk/unsigned-${AAB_NAME}" \
+            "${ANDROID_KEY_ALIAS}"
+          jarsigner -verify -strict "apk/${AAB_NAME}"
+          rm -f "apk/unsigned-${AAB_NAME}"
+
+      - name: Upload signed APK and AAB artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: better-ds-get-release-apk
           path: |
             apk/${{ needs.build-android.outputs.apk_name }}
+            apk/${{ needs.build-android.outputs.aab_name }}
             apk/release-notes.md
           retention-days: 30
 

@@ -20,6 +20,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.SecureRandom;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -30,10 +31,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -71,10 +74,19 @@ public class SynologyClient {
             "SYNO.DownloadStation2.Settings.BT",
             "SYNO.DownloadStation2.Settings.BTSearch"
     );
-    private static final HostnameVerifier PERMISSIVE_HOSTNAME_VERIFIER = (hostname, session) -> true;
     private static final int MAX_CACHED_SSL_FACTORIES = 16;
-    private static final Map<String, SSLSocketFactory> SSL_FACTORY_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, PinnedSslConfig> SSL_FACTORY_CACHE = new ConcurrentHashMap<>();
     private static volatile X509TrustManager cachedPlatformTrustManager;
+
+    private static final class PinnedSslConfig {
+        final SSLSocketFactory factory;
+        final HostnameVerifier hostnameVerifier;
+
+        PinnedSslConfig(SSLSocketFactory factory, HostnameVerifier hostnameVerifier) {
+            this.factory = factory;
+            this.hostnameVerifier = hostnameVerifier;
+        }
+    }
     private volatile CertPinStore certPinStore;
     private volatile String baseUrl = "";
     private volatile String sid = null;
@@ -633,34 +645,67 @@ public class SynologyClient {
      * validation first, TOFU certificate pinning for self-signed /
      * name-mismatched NAS certificates (see {@link CertPinning}).
      *
-     * The hostname verifier stays permissive because identity is bound
-     * by the trust manager instead — either the platform chain validates
-     * <em>and</em> the certificate names this host, or the leaf
-     * certificate matches the pin stored for this {@code host:port}.
-     * A verifier check on top would only re-break LAN-IP and
-     * QuickConnect addresses whose certificates name the DDNS host.
+     * The hostname verifier delegates to the platform default verifier first,
+     * and falls back to verifying that the peer leaf certificate's SHA-256
+     * fingerprint matches the pin accepted for this {@code host:port} (so
+     * LAN-IP and QuickConnect certs still work without an unconditional
+     * trust-all verifier).
      */
     public static void configurePinnedHttps(HttpsURLConnection https, CertPinStore pinStore) {
         if (https == null) return;
         URL url = https.getURL();
         String host = url != null ? url.getHost() : "";
         int port = url != null && url.getPort() > 0 ? url.getPort() : 443;
-        SSLSocketFactory factory = getOrCreatePinnedSslFactory(
-                CertPinning.hostKey(host, port), host, pinStore);
-        if (factory != null) {
-            https.setSSLSocketFactory(factory);
+        String hostKey = CertPinning.hostKey(host, port);
+        PinnedSslConfig config = getOrCreatePinnedSslConfig(hostKey, host, pinStore);
+        if (config != null) {
+            https.setSSLSocketFactory(config.factory);
+            https.setHostnameVerifier(config.hostnameVerifier);
+        } else {
+            https.setHostnameVerifier(createPinningHostnameVerifier(hostKey, pinStore, null));
         }
-        https.setHostnameVerifier(PERMISSIVE_HOSTNAME_VERIFIER);
     }
 
     /**
-     * @deprecated Formerly trust-all; now delegates to
-     * {@link #configurePinnedHttps} without a pin store (platform
-     * validation or unpersisted TOFU). Kept for source compatibility.
+     * Hostname verifier paired with {@link #createPinningTrustManager}: accepts
+     * when the platform default verifier accepts, when the leaf certificate's
+     * SAN/CN matches {@code hostname}, or when the peer leaf certificate's
+     * SHA-256 fingerprint matches the pin stored/accepted for {@code hostKey}.
      */
-    @Deprecated
-    public static void configureTrustAllHttps(HttpsURLConnection https) {
-        configurePinnedHttps(https, null);
+    public static HostnameVerifier createPinningHostnameVerifier(
+            String hostKey,
+            CertPinStore pinStore,
+            AtomicReference<String> sessionAcceptedPin) {
+        final HostnameVerifier defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier();
+        return (String hostname, SSLSession session) -> {
+            if (hostname == null || hostname.isEmpty() || session == null) {
+                return false;
+            }
+            if (defaultVerifier != null && defaultVerifier.verify(hostname, session)) {
+                return true;
+            }
+            try {
+                Certificate[] peers = session.getPeerCertificates();
+                if (peers == null || peers.length == 0 || !(peers[0] instanceof X509Certificate)) {
+                    return false;
+                }
+                X509Certificate leaf = (X509Certificate) peers[0];
+                if (CertPinning.hostnameMatches(hostname, leaf)) {
+                    return true;
+                }
+                String actualFp = CertPinning.fingerprint(leaf);
+                String storedPin = pinStore != null ? pinStore.getPin(hostKey) : null;
+                if (storedPin != null && !storedPin.trim().isEmpty()
+                        && CertPinning.normalizeFingerprint(storedPin).equals(actualFp)) {
+                    return true;
+                }
+                String sessionPin = sessionAcceptedPin != null ? sessionAcceptedPin.get() : null;
+                return sessionPin != null && !sessionPin.isEmpty()
+                        && CertPinning.normalizeFingerprint(sessionPin).equals(actualFp);
+            } catch (Exception e) {
+                return false;
+            }
+        };
     }
 
     /**
@@ -672,32 +717,40 @@ public class SynologyClient {
      */
     static SSLSocketFactory getOrCreatePinnedSslFactory(String hostKey, String host,
                                                         CertPinStore pinStore) {
+        PinnedSslConfig config = getOrCreatePinnedSslConfig(hostKey, host, pinStore);
+        return config != null ? config.factory : null;
+    }
+
+    private static PinnedSslConfig getOrCreatePinnedSslConfig(String hostKey, String host,
+                                                              CertPinStore pinStore) {
         String cacheKey = hostKey + "#" + System.identityHashCode(pinStore);
-        SSLSocketFactory cached = SSL_FACTORY_CACHE.get(cacheKey);
+        PinnedSslConfig cached = SSL_FACTORY_CACHE.get(cacheKey);
         if (cached != null) {
             return cached;
         }
-        SSLSocketFactory created = createPinnedSslFactory(hostKey, host, pinStore);
+        PinnedSslConfig created = createPinnedSslConfig(hostKey, host, pinStore);
         if (created != null) {
             if (SSL_FACTORY_CACHE.size() >= MAX_CACHED_SSL_FACTORIES) {
                 SSL_FACTORY_CACHE.clear();
             }
-            SSLSocketFactory existing = SSL_FACTORY_CACHE.putIfAbsent(cacheKey, created);
+            PinnedSslConfig existing = SSL_FACTORY_CACHE.putIfAbsent(cacheKey, created);
             return existing != null ? existing : created;
         }
         return null;
     }
 
-    private static SSLSocketFactory createPinnedSslFactory(String hostKey, String host,
-                                                           CertPinStore pinStore) {
+    private static PinnedSslConfig createPinnedSslConfig(String hostKey, String host,
+                                                         CertPinStore pinStore) {
         try {
             X509TrustManager platform = platformTrustManager();
+            AtomicReference<String> lastAccepted = new AtomicReference<>();
             TrustManager[] managers = new TrustManager[]{
-                    createPinningTrustManager(hostKey, host, pinStore, platform)
+                    createPinningTrustManager(hostKey, host, pinStore, platform, lastAccepted)
             };
             SSLContext sslContext = SSLContext.getInstance("TLS");
             sslContext.init(null, managers, new SecureRandom());
-            return sslContext.getSocketFactory();
+            HostnameVerifier verifier = createPinningHostnameVerifier(hostKey, pinStore, lastAccepted);
+            return new PinnedSslConfig(sslContext.getSocketFactory(), verifier);
         } catch (Exception e) {
             return null;
         }
@@ -728,6 +781,13 @@ public class SynologyClient {
     public static X509TrustManager createPinningTrustManager(String hostKey, String host,
                                                       CertPinStore pinStore,
                                                       X509TrustManager platform) {
+        return createPinningTrustManager(hostKey, host, pinStore, platform, null);
+    }
+
+    static X509TrustManager createPinningTrustManager(String hostKey, String host,
+                                                      CertPinStore pinStore,
+                                                      X509TrustManager platform,
+                                                      AtomicReference<String> lastAcceptedOut) {
         return new X509TrustManager() {
             @Override
             public void checkClientTrusted(X509Certificate[] chain, String authType)
@@ -753,10 +813,16 @@ public class SynologyClient {
                 switch (CertPinning.decide(platformValid, storedPin, fingerprint)) {
                     case ACCEPT_PLATFORM:
                     case ACCEPT_PINNED:
+                        if (lastAcceptedOut != null) {
+                            lastAcceptedOut.set(fingerprint);
+                        }
                         return;
                     case ACCEPT_TOFU_SAVE:
                         if (pinStore != null) {
                             pinStore.savePin(hostKey, fingerprint);
+                        }
+                        if (lastAcceptedOut != null) {
+                            lastAcceptedOut.set(fingerprint);
                         }
                         return;
                     default:

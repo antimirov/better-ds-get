@@ -182,10 +182,9 @@ public class SynologyClientIntegrationTest {
         SynologyClient.configurePinnedHttps(httpsConn, null);
 
         assertNotNull("Pinning SSLSocketFactory must be installed", httpsConn.getSSLSocketFactory());
-        // Identity is bound by the pinning trust manager (platform chain +
-        // hostname, or TOFU pin), so the verifier stays permissive for
-        // LAN-IP / QuickConnect addresses naming the DDNS host.
-        assertTrue("HostnameVerifier must accept QuickConnect LAN/DDNS certificates",
+        assertNotNull("Pinning HostnameVerifier must be installed", httpsConn.getHostnameVerifier());
+        // Must not blindly return true for null/unverified sessions (Google Play security requirement).
+        assertFalse("HostnameVerifier must reject null/unverified SSLSession",
                 httpsConn.getHostnameVerifier().verify("192-168-1-50.myqcid.direct.quickconnect.to", null));
 
         String qcResolverContent = new String(Files.readAllBytes(

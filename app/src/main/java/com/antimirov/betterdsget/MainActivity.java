@@ -47,6 +47,7 @@ import android.widget.Toast;
 
 import com.antimirov.betterdsget.TorrentIntentHelper.IncomingPayload;
 import com.antimirov.betterdsget.api.CertPinning;
+import com.antimirov.betterdsget.api.DemoNasServer;
 import com.antimirov.betterdsget.api.Models.BtSearchPage;
 import com.antimirov.betterdsget.api.Models.CreateTaskResult;
 import com.antimirov.betterdsget.api.Models.EngineStatus;
@@ -101,6 +102,7 @@ public class MainActivity extends Activity {
     private AndroidPrefsStore prefsStore;
     private SessionManager sessionManager;
     private SearchController searchController;
+    private DemoNasServer demoNasServer;
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
@@ -242,12 +244,23 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Register predictive back handler for Android 13+ / 16 (API 36)
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    this::handleBackNavigation
+            );
+        }
+
         // Capture any cold-start magnet or .torrent file intent. File reading
         // happens off the UI thread (capped), so onCreate never blocks on an
         // untrusted sender; the payload is queued and delivered once loaded
         // and connected, whichever happens last.
         queueIncomingIntent(getIntent());
-        bgExecutor.execute(() -> TorrentIntentHelper.cleanupLegacyTorrentCache(this));
+        bgExecutor.execute(() -> {
+            TorrentIntentHelper.cleanupLegacyTorrentCache(this);
+            GeolocationHelper.init(this);
+        });
 
         buildRootLayout();
         renderScreen(Screen.LOGIN);
@@ -325,11 +338,19 @@ public class MainActivity extends Activity {
         if (sessionManager != null) {
             sessionManager.close();
         }
+        if (demoNasServer != null) {
+            demoNasServer.stop();
+            demoNasServer = null;
+        }
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
+        handleBackNavigation();
+    }
+
+    private void handleBackNavigation() {
         if (currentScreen == Screen.TASK_DETAIL) {
             navigateTo(Screen.TASKS);
             return;
@@ -705,7 +726,8 @@ public class MainActivity extends Activity {
             ProgressBar pb = new ProgressBar(this);
             pb.setIndeterminateTintList(ColorStateList.valueOf(UiTheme.COLOR_SYNOLOGY_BLUE));
             card.addView(pb);
-            TextView title = UiTheme.makeText(this, "Better DS Get", 22, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+            TextView title = UiTheme.makeText(this, getString(R.string.app_name), 22, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+            title.setGravity(Gravity.CENTER);
             title.setPadding(0, UiTheme.dp(this, 12), 0, UiTheme.dp(this, 6));
             card.addView(title);
             restoreStatusTv = UiTheme.makeText(this, restoreStatusText, 14, UiTheme.COLOR_TEXT_MUTED, false);
@@ -716,7 +738,7 @@ public class MainActivity extends Activity {
             return loginScroll;
         }
 
-        TextView title = UiTheme.makeText(this, "Better DS Get", 26, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+        TextView title = UiTheme.makeText(this, getString(R.string.app_name), 24, UiTheme.COLOR_SYNOLOGY_BLUE, true);
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, 0, 0, UiTheme.dp(this, 24));
         card.addView(title);
@@ -944,7 +966,62 @@ public class MainActivity extends Activity {
         card.addView(connectBtnContainer);
         outer.addView(card);
         loginScroll.addView(outer);
-        return loginScroll;
+
+        FrameLayout loginRoot = new FrameLayout(this);
+        loginRoot.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        loginRoot.addView(loginScroll);
+
+        // Subtle "Demo Mode" button pinned to the bottom-right corner of the login screen
+        TextView demoBtn = UiTheme.makeText(this, "Demo Mode", 13, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+        demoBtn.setBackground(UiTheme.roundedRectWithBorder(
+                UiTheme.COLOR_BG_CARD,
+                UiTheme.COLOR_SYNOLOGY_BLUE,
+                UiTheme.dp(this, 1),
+                UiTheme.dp(this, 18)
+        ));
+        demoBtn.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 8), UiTheme.dp(this, 14), UiTheme.dp(this, 8));
+        demoBtn.setClickable(true);
+        demoBtn.setFocusable(true);
+        FrameLayout.LayoutParams demoLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END
+        );
+        demoLp.rightMargin = UiTheme.dp(this, 18);
+        demoLp.bottomMargin = UiTheme.dp(this, 18) + systemBottomInset;
+        demoBtn.setLayoutParams(demoLp);
+        demoBtn.setOnClickListener(v -> {
+            UiTheme.hideKeyboard(this, null);
+            demoBtn.setEnabled(false);
+            demoBtn.setText("Starting Demo...");
+            bgExecutor.execute(() -> {
+                try {
+                    if (demoNasServer == null) {
+                        demoNasServer = new DemoNasServer();
+                    }
+                    String demoUrl = demoNasServer.start();
+                    sessionManager.connect(demoUrl, "demo", "demo", null, false, demoUrl);
+                    uiHandler.post(() -> {
+                        needsOtp = false;
+                        loginDraftOtp = "";
+                        Toast.makeText(this, "Demo Mode active (sample NAS data)", Toast.LENGTH_SHORT).show();
+                        onConnectedSuccess();
+                    });
+                } catch (Exception e) {
+                    uiHandler.post(() -> {
+                        demoBtn.setEnabled(true);
+                        demoBtn.setText("Demo Mode");
+                        showErrorAlert("Demo Mode Error", e.getMessage() != null ? e.getMessage() : "Could not start demo.");
+                    });
+                }
+            });
+        });
+        loginRoot.addView(demoBtn);
+
+        return loginRoot;
     }
 
     // ── 2. Tasks List View ─────────────────────────────────────────
@@ -2868,6 +2945,10 @@ public class MainActivity extends Activity {
                 AppDialogs.showConfirmDialog(MainActivity.this, "Logout", "Are you sure you want to disconnect?", "Logout", () -> {
                     bgExecutor.execute(() -> {
                         sessionManager.disconnect(false);
+                        if (demoNasServer != null) {
+                            demoNasServer.stop();
+                            demoNasServer = null;
+                        }
                         uiHandler.post(() -> {
                             maxSeedingRatio = -1;
                             needsOtp = false;

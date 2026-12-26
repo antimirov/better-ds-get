@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.0] - 2026-12-26
+
+### Added
+- **Google Play Store Readiness**:
+  - Updated `targetSdk` to **Android 16 (API 36)** and set `applicationId` to `com.antimirov.betterdownloadstationclient` (`Better Download Station Client`).
+  - Added an in-process **Demo Mode** button on the bottom right of the login screen (`DemoNasServer`) with sample legal open-source download tasks, live progress, BT search, and offline country flags so testers and reviewers can explore every screen without a live NAS.
+  - Added `PRIVACY_POLICY.md` and an in-app **Privacy Policy** link in Settings → About.
+  - Extended `.github/workflows/android.yml` to build and sign the Play Store **`.aab`** alongside the GitHub Release `.apk` in the secret-isolated signing job.
+- **100% Offline IP Geolocation**: Bundled a compressed CC0 IPv4-to-country database (`res/raw/ipv4_country.gz`, 334k ranges) with O(log N) binary search, replacing cleartext `http://ip-api.com` calls so zero peer/tracker IPs leave the device.
+
+### Security & Reliability
+- **Pinning `HostnameVerifier`**: Replaced the permissive `(hostname, session) -> true` verifier in `SynologyClient` with a pinning-aware verifier that checks the platform default verifier first and otherwise validates the peer leaf certificate's SAN/CN or SHA-256 TOFU pin.
+- **Android 15/16 Foreground Service Timeout Handling**: Overrode `SmartDownloadService.onTimeout()` to stop cleanly when the OS 6-hour `dataSync` limit is reached, and wired `CertPinStore` into `SmartDownloadService`'s `SynologyClient`.
+
 ## [1.7.3] - 2026-12-26
 
 ### Performance
