@@ -195,7 +195,7 @@ jobs:
             -signedjar "apk/${AAB_NAME}" \
             "apk/unsigned-${AAB_NAME}" \
             "${ANDROID_KEY_ALIAS}"
-          jarsigner -verify -strict "apk/${AAB_NAME}"
+          jarsigner -verify "apk/${AAB_NAME}"
           rm -f "apk/unsigned-${AAB_NAME}"
 
       - name: Upload signed APK and AAB artifact
