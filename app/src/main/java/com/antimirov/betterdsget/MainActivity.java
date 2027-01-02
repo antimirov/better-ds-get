@@ -1046,15 +1046,19 @@ public class MainActivity extends Activity {
         header.setBackgroundColor(UiTheme.COLOR_BG_CARD);
 
         LinearLayout titleAndStats = new LinearLayout(this);
-        titleAndStats.setOrientation(LinearLayout.HORIZONTAL);
-        titleAndStats.setGravity(Gravity.CENTER_VERTICAL);
-        titleAndStats.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleAndStats.setOrientation(LinearLayout.VERTICAL);
+        titleAndStats.setGravity(Gravity.START);
+        LinearLayout.LayoutParams titleAndStatsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleAndStatsLp.rightMargin = UiTheme.dp(this, 12);
+        titleAndStats.setLayoutParams(titleAndStatsLp);
 
         tasksHeaderTitle = UiTheme.makeText(this, "Downloads: " + tasks.size(), 18, UiTheme.COLOR_SYNOLOGY_BLUE, true);
+        tasksHeaderTitle.setSingleLine(true);
+        tasksHeaderTitle.setEllipsize(TextUtils.TruncateAt.END);
         tasksHeaderStats = new LinearLayout(this);
         tasksHeaderStats.setOrientation(LinearLayout.HORIZONTAL);
         tasksHeaderStats.setGravity(Gravity.CENTER_VERTICAL);
-        tasksHeaderStats.setPadding(UiTheme.dp(this, 14), 0, 0, 0);
+        tasksHeaderStats.setPadding(0, UiTheme.dp(this, 3), 0, 0);
         updateHeaderStatsLabel();
 
         titleAndStats.addView(tasksHeaderTitle);
@@ -1244,6 +1248,8 @@ public class MainActivity extends Activity {
         container.addView(downIcon);
 
         TextView dlTv = UiTheme.makeText(this, FormatUtils.formatBytes(speedDownload) + "/s", 12, UiTheme.COLOR_TEXT_MUTED, false);
+        dlTv.setSingleLine(true);
+        dlTv.setEllipsize(TextUtils.TruncateAt.END);
         dlTv.setPadding(0, 0, UiTheme.dp(this, gapDp), 0);
         container.addView(dlTv);
 
@@ -1251,7 +1257,10 @@ public class MainActivity extends Activity {
         ((LinearLayout.LayoutParams) upIcon.getLayoutParams()).rightMargin = UiTheme.dp(this, 3);
         container.addView(upIcon);
 
-        container.addView(UiTheme.makeText(this, FormatUtils.formatBytes(speedUpload) + "/s", 12, UiTheme.COLOR_TEXT_MUTED, false));
+        TextView upTv = UiTheme.makeText(this, FormatUtils.formatBytes(speedUpload) + "/s", 12, UiTheme.COLOR_TEXT_MUTED, false);
+        upTv.setSingleLine(true);
+        upTv.setEllipsize(TextUtils.TruncateAt.END);
+        container.addView(upTv);
     }
 
     private void updateHeaderStatsLabel() {
@@ -1350,7 +1359,7 @@ public class MainActivity extends Activity {
             body.addView(titleTv);
 
             LinearLayout statusRow = new LinearLayout(this);
-            statusRow.setOrientation(LinearLayout.HORIZONTAL);
+            statusRow.setOrientation(LinearLayout.VERTICAL);
             statusRow.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
 
             String statusText = item.status.toUpperCase(Locale.US);
@@ -1359,9 +1368,13 @@ public class MainActivity extends Activity {
                 statusText += " · " + FormatUtils.formatRatioCompact(item.sizeDownloaded, item.sizeUploaded, maxSeedingRatio);
             }
             TextView statusTv = UiTheme.makeText(this, statusText, 11, accentColor, true);
-            statusTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            statusTv.setSingleLine(true);
+            statusTv.setEllipsize(TextUtils.TruncateAt.END);
 
             TextView progTv = UiTheme.makeText(this, "", 12, UiTheme.COLOR_TEXT_MUTED, false);
+            progTv.setSingleLine(true);
+            progTv.setEllipsize(TextUtils.TruncateAt.END);
+            progTv.setPadding(0, UiTheme.dp(this, 2), 0, 0);
             progTv.setText(formatTaskProgressSpan(item.sizeDownloaded, item.size, pctText, accentColor));
             statusRow.addView(statusTv);
             statusRow.addView(progTv);
