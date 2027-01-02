@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.1] - 2027-01-02
+
+### Fixed
+- **Narrow-screen & large-font layout wrapping**:
+  - Stacked the Tasks header speed summary (`↓` / `↑`) directly beneath the `Downloads` title and enforced single-line rendering on speed labels so upload speeds never wrap into a vertical column next to the Settings icon on narrow displays or scaled fonts.
+  - Stacked task status badges (`DOWNLOADING`, `SEEDING · ratio`) above the downloaded/total size progress line with single-line ellipsis so status labels never break mid-word across lines.
+
 ## [1.8.0] - 2026-12-26
 
 ### Added
